@@ -103,36 +103,23 @@ function stitch(geometries, mayReverse) {
   }
   return closed;
 }
-const coast = load(coastPath).map((w) => w.geometry);
-const rings = stitch(coast, false);
-
-// Johor's coast runs off the edge of the data, so join the stretches and close them out of view.
-const used = new Set(), stretches = [];
-for (const first of coast) {
-  if (used.has(first) || coast.some((g) => g !== first && same(g.at(-1), first[0]))) continue;
-  const run = [...first];
-  used.add(first);
-  for (let g; (g = coast.find((c) => !used.has(c) && same(c[0], run.at(-1))));) { used.add(g); run.push(...g.slice(1)); }
-  if (!same(run[0], run.at(-1)) && Math.max(...run.map((p) => p.lat)) > 1.4) stretches.push(run);
-}
-const corner = (lat, lon) => { const p = project(lat, lon); return [p.x, p.y]; };
-stretches.sort((a, b) => a[0].lon - b[0].lon);
-// Beyond the data: a rough outline of the coast to the west, then well out of view.
-let west = [[1.56, 103.36], [1.48, 103.39], [1.40, 103.41], [1.335, 103.437], [1.295, 103.475], [1.268, 103.503], [1.274, 103.522],
-  [1.302, 103.533], [1.318, 103.552], [1.332, 103.561], [1.336, 103.580], [1.3454, 103.595]].map(([lat, lon]) => corner(lat, lon));
-for (let n = 0; n < 3; n++) { // round the corners
-  west = [west[0], ...west.slice(1).flatMap((b, k) => {
-    const a = west[k];
-    return [[a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]];
-  }), west.at(-1)];
-}
-const beyond = [corner(1.36, 104.29), corner(1.6, 104.6), corner(2.2, 104.6), corner(2.2, 103)];
-const johor = path([...west, ...stretches.flatMap((g) => simplify(g.map(xy), 0.3)), ...beyond]) + 'Z';
+const rings = stitch(load(coastPath).map((w) => w.geometry), false);
+const inside = ([x, y], ring) => ring.reduce((hit, p, n) => {
+  const q = ring[(n + 1) % ring.length];
+  return p[1] > y !== q[1] > y && x < ((q[0] - p[0]) * (y - p[1])) / (q[1] - p[1]) + p[0] ? !hit : hit;
+}, false);
+// Pulau Tekong is a military island with no stations, so leave it off.
+const middleOfTekong = project(1.41, 104.05);
+const tekong = rings.find((r) => inside([middleOfTekong.x, middleOfTekong.y], r));
+// The same goes for Tekong's small neighbours, some of which belong to Johor.
+const northEast = project(1.37, 104.005);
+const beyondChangi = (ring) => ring.every(([x, y]) => x > northEast.x && y < northEast.y);
+const onTekong = (ring) => ring.some((p) => inside(p, tekong));
 const area = (r) => Math.abs(r.reduce((s, p, i) => {
   const q = r[(i + 1) % r.length];
   return s + p[0] * q[1] - q[0] * p[1];
 }, 0) / 2);
-const land = rings.filter((r) => area(r) > 6).sort((a, b) => area(b) - area(a))
+const land = rings.filter((r) => r !== tekong && !beyondChangi(r) && area(r) > 6).sort((a, b) => area(b) - area(a))
   .map((r) => path(simplify(r, 0.3)) + 'Z').join('');
 
 // Inland water: polygons (reservoirs, wide rivers) plus centre lines for narrow rivers and canals.
@@ -141,12 +128,12 @@ let water = '', rivers = '';
 const reservoirs = new Map();
 for (const e of load(waterPath)) {
   if (e.tags.waterway) {
-    if (inBounds(e.geometry) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
+    if (inBounds(e.geometry) && !onTekong(e.geometry.map(xy)) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
     continue;
   }
   const shapes = e.type === 'way' ? stitch([e.geometry], false)
     : stitch(e.members.filter((m) => m.type === 'way' && m.geometry).map((m) => m.geometry), true);
-  const big = shapes.filter((r) => area(r) > 1.2);
+  const big = shapes.filter((r) => area(r) > 1.2 && !onTekong(r));
   water += big.map((r) => path(simplify(r, 0.12)) + 'Z').join('');
   const largest = big.sort((a, b) => area(b) - area(a))[0];
   if (largest && /Reservoir$/.test(e.tags.name ?? '') && area(largest) > 100) {
@@ -181,7 +168,6 @@ writeFileSync(new URL('../js/data.js', import.meta.url),
   `export const LINES = ${JSON.stringify(lines)};\n` +
   `export const STATIONS = ${JSON.stringify(outStations).replaceAll('},{"name"', '},\n{"name"')};\n` +
   `export const LAND = ${JSON.stringify(land)};\n` +
-  `export const JOHOR = ${JSON.stringify(johor)};\n` +
   `export const WATER = ${JSON.stringify(water)};\n` +
   `export const RIVERS = ${JSON.stringify(rivers)};\n` +
   `export const RESERVOIRS = ${JSON.stringify(labels)};\n`);

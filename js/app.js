@@ -48,7 +48,7 @@ function save() {
 const nameOf = (f) => f.name.trim() || `Pal ${friends.indexOf(f) + 1}`;
 const initialsOf = (f) => (f.name.trim()
   ? f.name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
-  : `P${friends.indexOf(f) + 1}`);
+  : String(friends.indexOf(f) + 1));
 const colorOf = (f) => COLORS[friends.indexOf(f) % COLORS.length];
 const placed = () => friends.filter((f) => f.place);
 const forMap = () => placed().map((f) => ({ place: f.place, name: nameOf(f), initials: initialsOf(f), color: colorOf(f) }));
@@ -59,6 +59,12 @@ const map = createMap($('map-wrap'), {
   onPick(place) {
     const f = target();
     if (f && !result) setPlace(f, place);
+  },
+  onUnpin(index) {
+    const f = placed()[index];
+    f.place = null;
+    rows.get(f).where.value = '';
+    changed(false);
   },
 });
 const target = () => (armed && friends.includes(armed) && !armed.place ? armed : friends.find((f) => !f.place));
@@ -224,8 +230,9 @@ function refresh() {
   find.textContent = busy ? 'Skip animation'
     : failed ? 'Couldn’t load the map. Please refresh'
     : ready && !planner ? 'Loading map…' : 'Find meeting point';
-  $('hint').textContent = busy ? '' : next ? `You can also click the map to place ${nameOf(next)}.`
-    : ready ? '' : 'Add at least one more pal.';
+  const unpin = matchMedia('(hover: hover)').matches && placed().length ? ' Right-click a pin to remove it.' : '';
+  $('hint').textContent = busy ? '' : (next ? `You can also click the map to place ${nameOf(next)}.`
+    : ready ? '' : 'Add at least one more pal.') + unpin;
   document.body.classList.toggle('placing', !!next && !result);
   drawAnswer();
 }
@@ -238,8 +245,6 @@ const pills = (codes) => make('span', { className: 'pills' }, ...codes.map(({ co
   if (line === 'CCL') p.classList.add('dark-text');
   return p;
 }));
-
-const kindOf = (station) => (station.codes.some((c) => !LINES[c.line].light) ? 'MRT' : 'LRT');
 
 function drawAnswer() {
   const shown = !!result?.shown;
@@ -306,16 +311,6 @@ $('add').addEventListener('click', () => {
   rows.get(f).name.focus();
   rows.get(f).li.scrollIntoView({ block: 'nearest' });
 });
-$('copy').addEventListener('click', async () => {
-  const s = result.chosen.station;
-  const text = `Let’s meet at ${s.name} ${kindOf(s)} (${s.codes.map((c) => c.code).join(' / ')})`;
-  try {
-    await navigator.clipboard.writeText(text);
-    $('copy').textContent = 'Copied';
-  } catch { $('copy').textContent = 'Couldn’t copy'; }
-  setTimeout(() => { $('copy').textContent = 'Copy invite'; }, 1800);
-});
-
 changed();
 
 loadPlanner().then(({ net, plan }) => {

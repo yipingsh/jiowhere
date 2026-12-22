@@ -1,6 +1,6 @@
 // The map. Terrain is drawn to canvases once per camera position and moved with CSS transforms, so
 // zooming never redraws the road network. Pins and highlighted routes sit on top in SVG.
-import { JOHOR, LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
+import { LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
 import { project, unproject } from './geo.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -17,7 +17,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 const at = (p) => project(p.lat, p.lng);
 
 const HOME = [{ x: 15, y: 25 }, { x: 975, y: 590 }];
-const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4', FOREIGN = '#e6eae9';
+const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4';
 // Per road class: colour, and width in map units with a floor and ceiling in screen pixels.
 const ROADS = [
   { color: '#bcc4c6', w: 0.95, min: 1, max: 6 },
@@ -30,13 +30,13 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 // Timeline, in ms
 const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 
-export function createMap(wrap, { onPick, insets }) {
+export function createMap(wrap, { onPick, onUnpin, insets }) {
   const svg = wrap.querySelector('svg');
   const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
   let [ground, spare] = [...wrap.querySelectorAll('.ground')].map(layer);
   const spread = layer(wrap.querySelector('.spread'));
 
-  const land = new Path2D(LAND), johor = new Path2D(JOHOR), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
+  const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
   const rail = Object.values(LINES).map(({ d, color, light }) => ({ path: new Path2D(d), color, light }));
   const stops = STATIONS.map((s) => ({ ...at(s), station: s, big: s.codes.length > 1 }));
   let roads = null;
@@ -114,8 +114,6 @@ export function createMap(wrap, { onPick, insets }) {
     ctx.fillStyle = SEA;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     aim(ctx, c);
-    ctx.fillStyle = FOREIGN;
-    ctx.fill(johor);
     ctx.fillStyle = GROUND;
     ctx.fill(land);
     ctx.fillStyle = ctx.strokeStyle = SEA;
@@ -390,6 +388,19 @@ export function createMap(wrap, { onPick, insets }) {
       if (d < best) { best = d; near = s.station; }
     }
     onPick(near ? { label: near.name, lat: near.lat, lng: near.lng } : { label: 'Pinned on map', ...unproject(x, y) });
+  });
+
+  svg.addEventListener('contextmenu', (e) => {
+    const box = svg.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+    const people = pins.filter((p) => p.g.classList.contains('person'));
+    let hit = -1, best = 22;
+    people.forEach((p, i) => {
+      const s = toScreen(p), d = Math.hypot(s.x - x, s.y - y);
+      if (d <= best) { best = d; hit = i; } // on a tie, the later pin is the one drawn on top
+    });
+    if (hit < 0) return;
+    e.preventDefault();
+    onUnpin(hit);
   });
 
   function resize() {
