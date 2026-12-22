@@ -5,6 +5,13 @@ import { locateMe, matchStations, searchPlaces } from './places.js';
 import { loadPlanner } from './planner.js';
 
 const $ = (id) => document.getElementById(id);
+const icon = (name) => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = `<use href="#i-${name}"/>`;
+  return svg;
+};
 const make = (tag, props = {}, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
   e.append(...children);
@@ -20,6 +27,8 @@ let friends = load();
 let armed = null;   // whose location a map tap sets
 let result = null;  // a plan from planner.js, plus { chosen, shown }
 let planner = null; // ready once the road network has loaded
+let busy = false;   // the animation is playing for the first time
+let failed = false; // the road network could not be loaded
 let run = 0;        // ignores the end of an animation that was interrupted
 
 function load() {
@@ -36,15 +45,17 @@ function save() {
   } catch { /* the app works without saving */ }
 }
 
-const nameOf = (f) => f.name.trim() || `Friend ${friends.indexOf(f) + 1}`;
+const nameOf = (f) => f.name.trim() || `Pal ${friends.indexOf(f) + 1}`;
 const initialsOf = (f) => (f.name.trim()
   ? f.name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
-  : String(friends.indexOf(f) + 1));
+  : `P${friends.indexOf(f) + 1}`);
 const colorOf = (f) => COLORS[friends.indexOf(f) % COLORS.length];
 const placed = () => friends.filter((f) => f.place);
 const forMap = () => placed().map((f) => ({ place: f.place, name: nameOf(f), initials: initialsOf(f), color: colorOf(f) }));
 
 const map = createMap($('map-wrap'), {
+  // How much of the map the panel covers.
+  insets: () => (innerWidth > 800 ? { left: $('panel').offsetLeft + $('panel').offsetWidth, bottom: 0 } : { left: 0, bottom: 32 }),
   onPick(place) {
     const f = target();
     if (f && !result) setPlace(f, place);
@@ -60,7 +71,7 @@ function buildRow(f) {
   const token = make('span', { className: 'token', ariaHidden: 'true' });
   const name = make('input', { className: 'name', value: f.name, maxLength: 24, autocomplete: 'off' });
   const listId = `places-${f.id}`;
-  const where = make('input', { className: 'where', value: f.place?.label ?? '', placeholder: 'Address, postcode or MRT', autocomplete: 'off' });
+  const where = make('input', { className: 'where', value: f.place?.label ?? '', placeholder: 'Address, postcode or station', autocomplete: 'off' });
   where.setAttribute('role', 'combobox');
   where.setAttribute('aria-expanded', 'false');
   where.setAttribute('aria-controls', listId);
@@ -68,8 +79,9 @@ function buildRow(f) {
   const list = make('ul', { className: 'options', id: listId, hidden: true });
   list.setAttribute('role', 'listbox');
   const note = make('p', { className: 'note' });
-  const remove = make('button', { type: 'button', className: 'remove', textContent: '×' });
-  const li = make('li', { className: 'friend' }, token, make('div', { className: 'fields' }, name, make('div', { className: 'combo' }, where, list), note), remove);
+  const remove = make('button', { type: 'button', className: 'remove' }, icon('close'));
+  const li = make('li', { className: 'friend' }, token,
+    make('div', { className: 'fields' }, make('div', { className: 'who' }, name, remove), where, list, note));
 
   name.addEventListener('input', () => { f.name = name.value; save(); refresh(); if (!result) map.showPeople(forMap()); });
   remove.addEventListener('click', () => {
@@ -90,10 +102,19 @@ function buildRow(f) {
       list.children[i].scrollIntoView({ block: 'nearest' });
     }
   };
+  // The list floats over the panel, so keep it attached to its field while things scroll.
+  const dock = () => {
+    if (list.hidden) return;
+    const box = where.getBoundingClientRect(), below = innerHeight - box.bottom - 16, up = below < 180 && box.top > below;
+    Object.assign(list.style, {
+      left: `${box.left}px`, width: `${box.width}px`, maxHeight: `${Math.min(300, up ? box.top - 16 : below)}px`,
+      top: up ? 'auto' : `${box.bottom + 6}px`, bottom: up ? `${innerHeight - box.top + 6}px` : 'auto',
+    });
+  };
   const show = (items) => {
     options = items;
     list.replaceChildren(...items.map((o, i) => {
-      const li = make('li', { id: `${listId}-${i}` }, make('span', { textContent: o.label }));
+      const li = make('li', { id: `${listId}-${i}` }, ...(o.locate ? [icon('locate')] : []), make('span', { textContent: o.label }));
       if (o.codes) li.append(pills(o.codes));
       else if (o.detail) li.append(make('small', { textContent: o.detail }));
       li.setAttribute('role', 'option');
@@ -102,10 +123,11 @@ function buildRow(f) {
       return li;
     }));
     list.hidden = !items.length;
+    dock();
     where.setAttribute('aria-expanded', String(!!items.length));
     highlight(where.value.trim() && items.length ? 0 : -1);
   };
-  const say = (text) => { note.textContent = text; note.classList.toggle('problem', !!text); };
+  const say = (text) => { note.textContent = text; };
   const cancel = () => { clearTimeout(timer); request?.abort(); };
   const choose = async (o) => {
     cancel();
@@ -136,11 +158,11 @@ function buildRow(f) {
         const found = await searchPlaces(q, signal);
         if (signal.aborted) return;
         const keep = active;
-        show([...local, ...found]);
+        show([...local, ...found.filter((p) => !local.some((s) => s.label === p.label))]);
         if (keep > 0) highlight(keep);
         if (!options.length) say('No match in Singapore. Try a street name or postal code.');
       } catch (e) {
-        if (!signal.aborted) say('Address search isn’t responding. Station names and map taps still work.');
+        if (!signal.aborted) say('Address search isn’t responding. Station names and the map still work.');
       }
     }, 300);
   });
@@ -158,7 +180,7 @@ function buildRow(f) {
     if (where.value.trim() && !f.place && !note.textContent) say('Pick a match from the list to set this.');
   });
 
-  return { li, token, name, where, note, remove, say };
+  return { li, token, name, where, note, remove, say, dock };
 }
 
 function setPlace(f, place) {
@@ -174,6 +196,7 @@ function setPlace(f, place) {
 function changed(rebuild = true) {
   save();
   result = null;
+  busy = false;
   run++;
   if (rebuild) {
     for (const f of rows.keys()) if (!friends.includes(f)) rows.delete(f);
@@ -190,44 +213,53 @@ function refresh() {
     r.token.textContent = initialsOf(f);
     r.li.classList.toggle('set', !!f.place);
     r.li.style.setProperty('--mine', colorOf(f));
-    r.name.placeholder = `Friend ${friends.indexOf(f) + 1}`;
-    r.name.setAttribute('aria-label', `Name of friend ${friends.indexOf(f) + 1}`);
+    r.name.placeholder = `Pal ${friends.indexOf(f) + 1}`;
+    r.name.setAttribute('aria-label', `Name of pal ${friends.indexOf(f) + 1}`);
     r.where.setAttribute('aria-label', `Where ${who} is starting from`);
     r.remove.setAttribute('aria-label', `Remove ${who}`);
-    if (f.place) r.note.textContent = result?.shown ? `${km(result.chosen.from[placed().indexOf(f)])} by road to ${result.chosen.station.name}` : '';
+    r.remove.hidden = friends.length === 1;
   }
-  const ready = placed().length >= 2;
-  $('find').disabled = !ready || !planner;
-  if (!planner && !$('find').dataset.failed) $('find').textContent = 'Loading roads…';
-  const next = target();
-  $('hint').textContent = result ? ''
-    : next && placed().length ? `Tap the map to place ${nameOf(next)}`
-    : next ? 'Type where each friend is, or tap the map to place them'
-    : ready ? '' : 'Add at least one more friend';
-  $('hint').hidden = !$('hint').textContent;
-  drawSign();
+  const ready = placed().length >= 2, next = target(), find = $('find');
+  find.disabled = !busy && (!ready || !planner);
+  find.textContent = busy ? 'Skip animation'
+    : failed ? 'Couldn’t load the map. Please refresh'
+    : ready && !planner ? 'Loading map…' : 'Find meeting point';
+  $('hint').textContent = busy ? '' : next ? `You can also click the map to place ${nameOf(next)}.`
+    : ready ? '' : 'Add at least one more pal.';
+  document.body.classList.toggle('placing', !!next && !result);
+  drawAnswer();
 }
 
 /* ---------- the answer ---------- */
 
 const pills = (codes) => make('span', { className: 'pills' }, ...codes.map(({ code, line }) => {
   const p = make('span', { className: 'pill', textContent: code, title: LINES[line].name });
-  p.style.setProperty('--line', LINES[line].color);
+  p.style.setProperty('--line-color', LINES[line].color);
   if (line === 'CCL') p.classList.add('dark-text');
   return p;
 }));
 
-function drawSign() {
-  const sign = $('sign');
-  sign.hidden = !result?.shown;
-  if (sign.hidden) return;
-  const { chosen, options } = result;
+const kindOf = (station) => (station.codes.some((c) => !LINES[c.line].light) ? 'MRT' : 'LRT');
+
+function drawAnswer() {
+  const shown = !!result?.shown;
+  $('answer').hidden = !shown;
+  $('setup').hidden = shown;
+  if (!shown) return;
+  const { chosen, options } = result, group = placed();
   $('station').textContent = chosen.station.name;
   $('codes').replaceChildren(pills(chosen.station.codes));
-  $('why').textContent = `${km(chosen.km)} from where ${placed().length === 2 ? 'both' : `all ${placed().length}`} paths meet`;
+  $('why').textContent = `${km(chosen.km)} from where ${group.length === 2 ? 'both' : `all ${group.length}`} routes meet`;
+  $('distances').replaceChildren(...group.map((f, i) => {
+    const li = make('li', { className: 'distance' }, make('span', { className: 'token', textContent: initialsOf(f) }),
+      make('span', { textContent: nameOf(f) }), make('span', { textContent: km(chosen.from[i]) }));
+    li.style.setProperty('--mine', colorOf(f));
+    return li;
+  }));
   $('others').replaceChildren(...options.filter((o) => o !== chosen).map((o) => {
-    const b = make('button', { type: 'button' }, o.station.name, make('small', { textContent: km(o.km) }));
+    const b = make('button', { type: 'button' }, make('span', { textContent: o.station.name }), pills(o.station.codes), make('small', { textContent: km(o.km) }));
     b.addEventListener('click', () => {
+      map.skip();
       result.chosen = o;
       map.switchStation(o.station, o.onward);
       refresh();
@@ -242,22 +274,31 @@ function find() {
   if (everyone.length < 2 || !planner) return;
   const plan = planner(everyone.map((f) => f.place));
   result = { ...plan, chosen: plan.options[0], shown: false };
+  busy = true;
   const mine = ++run;
   refresh();
-  $('stage').scrollIntoView({ block: 'start' });
-  const { station, onward } = result.chosen;
-  map.play({
-    friends: forMap().map((f, i) => ({ ...f, ...plan.paths[i] })),
-    reach: plan.reach, spot: plan.spot, station, onward,
-  }, () => {
+  play(() => {
     if (mine !== run) return;
+    busy = false;
     result.shown = true;
     refresh();
+    $('station').focus({ preventScroll: true });
   });
 }
+function play(done) {
+  const { station, onward } = result.chosen;
+  scrollTo({ top: 0 });
+  map.play({
+    friends: forMap().map((f, i) => ({ ...f, ...result.paths[i] })),
+    reach: result.reach, spot: result.spot, station, onward,
+  }, done);
+}
 
-$('find').addEventListener('click', find);
-$('replay').addEventListener('click', find);
+$('find').addEventListener('click', () => (busy ? map.skip() : find()));
+$('replay').addEventListener('click', () => play());
+$('edit').addEventListener('click', () => changed(false));
+document.addEventListener('scroll', () => rows.forEach((r) => r.dock()), { capture: true, passive: true });
+addEventListener('resize', () => rows.forEach((r) => r.dock()));
 $('add').addEventListener('click', () => {
   const f = newFriend();
   friends.push(f);
@@ -267,12 +308,12 @@ $('add').addEventListener('click', () => {
 });
 $('copy').addEventListener('click', async () => {
   const s = result.chosen.station;
-  const text = `Let’s meet at ${s.name} MRT (${s.codes.map((c) => c.code).join(' / ')})`;
+  const text = `Let’s meet at ${s.name} ${kindOf(s)} (${s.codes.map((c) => c.code).join(' / ')})`;
   try {
     await navigator.clipboard.writeText(text);
     $('copy').textContent = 'Copied';
   } catch { $('copy').textContent = 'Couldn’t copy'; }
-  setTimeout(() => { $('copy').textContent = 'Copy message'; }, 1800);
+  setTimeout(() => { $('copy').textContent = 'Copy invite'; }, 1800);
 });
 
 changed();
@@ -280,9 +321,4 @@ changed();
 loadPlanner().then(({ net, plan }) => {
   planner = plan;
   map.setRoads(net);
-  $('find').textContent = 'Find our station';
-  refresh();
-}).catch(() => {
-  $('find').dataset.failed = 'yes';
-  $('find').textContent = 'Couldn’t load roads. Refresh to retry';
-});
+}).catch(() => { failed = true; }).finally(refresh);

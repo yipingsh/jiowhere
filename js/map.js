@@ -1,5 +1,6 @@
-// The map: canvas layers for terrain and the lines spreading along roads, with an SVG on top for stations, routes and pins.
-import { LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
+// The map. Terrain is drawn to canvases once per camera position and moved with CSS transforms, so
+// zooming never redraws the road network. Pins and highlighted routes sit on top in SVG.
+import { JOHOR, LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
 import { project, unproject } from './geo.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -16,79 +17,104 @@ const mix = (a, b, t) => a + (b - a) * t;
 const at = (p) => project(p.lat, p.lng);
 
 const HOME = [{ x: 15, y: 25 }, { x: 975, y: 590 }];
-const SEA = '#b3d3dc', GROUND = '#f3f7f1';
+const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4', FOREIGN = '#e6eae9';
 // Per road class: colour, and width in map units with a floor and ceiling in screen pixels.
 const ROADS = [
-  { color: '#aebbb5', w: 0.95, min: 1, max: 6 },
-  { color: '#bdc8c2', w: 0.7, min: 0.8, max: 5 },
-  { color: '#c9d2cc', w: 0.5, min: 0.6, max: 4 },
-  { color: '#dbe2dc', w: 0.3, min: 0.35, max: 3 },
+  { color: '#bcc4c6', w: 0.95, min: 1, max: 6 },
+  { color: '#cbd1d2', w: 0.7, min: 0.8, max: 5 },
+  { color: '#d6dbdb', w: 0.5, min: 0.6, max: 4 },
+  { color: '#e3e6e5', w: 0.3, min: 0.35, max: 3 },
 ];
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 // Timeline, in ms
-const FLY = 900, SPREAD = 5000, PAUSE = 500, TRACE = 1900, HOP = 700;
+const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 
-export function createMap(wrap, { onPick }) {
+export function createMap(wrap, { onPick, insets }) {
   const svg = wrap.querySelector('svg');
-  const [ground, spread] = ['ground', 'spread'].map((c) => {
-    const canvas = wrap.querySelector(`.${c}`);
-    return { canvas, ctx: canvas.getContext('2d') };
-  });
+  const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
+  let [ground, spare] = [...wrap.querySelectorAll('.ground')].map(layer);
+  const spread = layer(wrap.querySelector('.spread'));
 
-  const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
-  const rail = Object.values(LINES).map(({ d, color }) => ({ path: new Path2D(d), color }));
+  const land = new Path2D(LAND), johor = new Path2D(JOHOR), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
+  const rail = Object.values(LINES).map(({ d, color, light }) => ({ path: new Path2D(d), color, light }));
+  const stops = STATIONS.map((s) => ({ ...at(s), station: s, big: s.codes.length > 1 }));
   let roads = null;
 
-  const names = el('g', { class: 'waters' }, svg);
-  const dots = el('g', { class: 'stations' }, svg);
-  for (const s of STATIONS) {
-    const p = at(s);
-    const c = el('circle', { cx: p.x, cy: p.y, class: s.codes.length > 1 ? 'interchange' : '' }, dots);
-    el('title', {}, c).textContent = s.name;
-  }
   const routes = el('g', { class: 'routes' }, svg);
   const overlay = el('g', {}, svg);
 
   let cam = null;      // { x, y, k }: centre in map units, and map units per CSS pixel
   let focus = HOME;
+  let dim = false;     // whether rail lines are faded behind the spreading lines
   let frame = 0;
-  let moving = false;
-  let dim = 0;         // 0: MRT lines in full colour, 1: faded behind the spreading lines
+  let current = null;  // the running animation, so it can be finished early
+  let fast = false;
   let pins = [];       // things kept at constant screen size: { g, x, y, s }
   let scene = null;
 
   const size = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
   const dpr = () => Math.min(2, devicePixelRatio || 1);
+  const alike = (a, b) => a && b && a.x === b.x && a.y === b.y && a.k === b.k;
 
-  /* ---------- camera and terrain ---------- */
+  /* ---------- camera ---------- */
 
+  // Centre the points in the part of the map that no panel covers.
   function fit(points) {
-    const { w, h } = size();
+    const { w, h } = size(), cover = insets();
     const home = points === HOME;
-    const pad = home ? 12 : Math.min(72, w * 0.14);
+    const pad = home ? 16 : Math.min(76, w * 0.13);
     const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-    const k = Math.max((x1 - x0) / (w - pad * 2), (y1 - y0) / (h - pad * 2), home ? 0 : 0.06);
-    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, k };
+    const k = Math.max((x1 - x0) / (w - cover.left - pad * 2), (y1 - y0) / (h - cover.bottom - pad * 2), home ? 0 : 0.06);
+    return { x: (x0 + x1) / 2 - (cover.left / 2) * k, y: (y0 + y1) / 2 + (cover.bottom / 2) * k, k };
   }
+  const toScreen = (p) => {
+    const { w, h } = size();
+    return { x: w / 2 + (p.x - cam.x) / cam.k, y: h / 2 + (p.y - cam.y) / cam.k };
+  };
 
-  function aim(ctx, c = cam) {
+  function aim(ctx, c) {
     const { w, h } = size(), r = dpr();
     ctx.setTransform(r / c.k, 0, 0, r / c.k, r * (w / 2 - c.x / c.k), r * (h / 2 - c.y / c.k));
     ctx.lineCap = ctx.lineJoin = 'round';
   }
-  function wipe({ canvas, ctx }) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // Show a canvas drawn for one camera as it would look from the current one.
+  function shift({ canvas, cam: c }) {
+    if (!c) return;
+    const { w, h } = size(), s = c.k / cam.k;
+    canvas.style.transform = alike(c, cam) ? ''
+      : `translate(${w / 2 + (c.x - cam.x) / cam.k - (w / 2) * s}px, ${h / 2 + (c.y - cam.y) / cam.k - (h / 2) * s}px) scale(${s})`;
   }
 
-  function drawGround() {
-    const { ctx } = ground, { k } = cam;
+  function look(c) {
+    cam = c;
+    const { w, h } = size();
+    shift(ground);
+    shift(spare);
+    if (scene?.settled) shift(spread);
+    routes.setAttribute('transform', `translate(${w / 2 - c.x / c.k} ${h / 2 - c.y / c.k}) scale(${1 / c.k})`);
+    routes.style.setProperty('--k', c.k);
+    pins.forEach(place);
+  }
+  const place = (p) => {
+    const { x, y } = toScreen(p);
+    p.g.setAttribute('transform', `translate(${x} ${y}) scale(${p.s})`);
+  };
+
+  /* ---------- terrain ---------- */
+
+  function paint(target, c) {
+    const { ctx, canvas } = target, { k } = c;
+    target.cam = c;
+    target.dim = dim;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
     ctx.fillStyle = SEA;
-    ctx.fillRect(0, 0, ground.canvas.width, ground.canvas.height);
-    aim(ctx);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    aim(ctx, c);
+    ctx.fillStyle = FOREIGN;
+    ctx.fill(johor);
     ctx.fillStyle = GROUND;
     ctx.fill(land);
     ctx.fillStyle = ctx.strokeStyle = SEA;
@@ -103,35 +129,86 @@ export function createMap(wrap, { onPick }) {
         ctx.stroke(roads[i]);
       }
     }
-    ctx.globalAlpha = 1 - dim * 0.72;
-    ctx.lineWidth = (size().w < 600 ? 2 : 3) * k;
-    for (const { path, color } of rail) { ctx.strokeStyle = color; ctx.stroke(path); }
-    ctx.globalAlpha = 1;
-  }
-
-  function look(c) {
-    cam = c;
-    const { w, h } = size();
-    svg.setAttribute('viewBox', `${c.x - (w * c.k) / 2} ${c.y - (h * c.k) / 2} ${w * c.k} ${h * c.k}`);
-    svg.style.setProperty('--k', c.k);
-    [...names.children].forEach((t, i) => { t.style.display = RESERVOIRS[i].size / c.k > 62 ? '' : 'none'; });
-    drawGround();
-    // While the camera glides, slide the finished lines along with it instead of redrawing them.
-    if (scene?.painted) {
-      const p = scene.painted, s = p.k / c.k;
-      const x = w / 2 - (c.x - p.x) / c.k - (p.w / 2) * s, y = h / 2 - (c.y - p.y) / c.k - (p.h / 2) * s;
-      spread.canvas.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    const small = size().w < 800;
+    ctx.globalAlpha = dim ? 0.3 : 1;
+    for (const { path, color, light } of rail) {
+      ctx.lineWidth = (small ? 1.8 : 2.6) * (light ? 0.7 : 1) * k;
+      ctx.strokeStyle = color;
+      ctx.stroke(path);
     }
-    for (const p of pins) place(p);
+    ctx.globalAlpha = dim ? 0.55 : 1;
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = (small ? 0.7 : 1) * k;
+    ctx.beginPath();
+    for (const { x, y, big } of stops) {
+      const r = clamp(big ? 0.62 : 0.42, (small ? 1.1 : 1.6) * (big ? 1.5 : 1) * k, (big ? 5 : 3.6) * k);
+      ctx.moveTo(x + r, y);
+      ctx.arc(x, y, r, 0, 7);
+    }
+    ctx.fill();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.font = `500 ${11.5 * k}px Figtree, system-ui, sans-serif`;
+    ctx.fillStyle = '#4c7585';
+    for (const { name, x, y, size: across } of RESERVOIRS) {
+      if (across / k < 70) continue;
+      const words = name.split(' ');
+      words.forEach((word, i) => ctx.fillText(word, x, y + (i - (words.length - 1) / 2 + 0.33) * 13 * k));
+    }
   }
-  const place = (p) => p.g.setAttribute('transform', `translate(${p.x} ${p.y}) scale(${cam.k * p.s})`);
 
-  RESERVOIRS.forEach((r) => {
-    const t = el('text', { 'text-anchor': 'middle' }, names);
-    r.name.split(' ').forEach((word, i, all) => {
-      el('tspan', { x: r.x, y: r.y, dy: `${(i - (all.length - 1) / 2) * 1.05 + 0.3}em` }, t).textContent = word;
+  function animate(ms, draw, done) {
+    cancelAnimationFrame(frame);
+    current = null;
+    if (calm.matches || fast || ms === 0) { draw(ms); done?.(); return; }
+    current = { ms, draw, done };
+    let t0 = 0;
+    const step = (now) => {
+      t0 ||= now;
+      const t = clamp(now - t0, 0, ms);
+      draw(t);
+      if (t < ms) { frame = requestAnimationFrame(step); return; }
+      current = null;
+      done?.();
+    };
+    frame = requestAnimationFrame(step);
+  }
+  // Finish everything that is playing, immediately.
+  function skip() {
+    if (!current) return;
+    const { ms, draw, done } = current;
+    cancelAnimationFrame(frame);
+    current = null;
+    fast = true;
+    draw(ms);
+    done?.();
+    fast = false;
+  }
+
+  // Draw the destination once, then slide and cross-fade between the two pictures.
+  function fly(to, faded, done) {
+    if (alike(cam, to) && alike(ground.cam, to) && ground.dim === faded) { look(to); done?.(); return; }
+    const from = cam, out = to.k > from.k;
+    dim = faded;
+    paint(spare, to);
+    spare.canvas.style.opacity = 0;
+    ground.canvas.style.zIndex = 0;
+    spare.canvas.style.zIndex = 1;
+    animate(FLY, (t) => {
+      const e = ease(t / FLY);
+      const k = from.k * (to.k / from.k) ** e;
+      const m = Math.abs(to.k - from.k) < 1e-6 ? e : (k - from.k) / (to.k - from.k);
+      spare.canvas.style.opacity = out ? clamp(e / 0.35) : clamp((e - 0.3) / 0.7);
+      look(e === 1 ? to : { x: mix(from.x, to.x, m), y: mix(from.y, to.y, m), k });
+    }, () => {
+      [ground, spare] = [spare, ground];
+      spare.cam = null;
+      spare.canvas.style.opacity = 0;
+      done?.();
     });
-  });
+  }
 
   /* ---------- pins ---------- */
 
@@ -146,58 +223,42 @@ export function createMap(wrap, { onPick }) {
   }
   function person(f) {
     const item = pin('person', at(f.place));
-    el('circle', { r: 15, fill: f.color }, item.g);
+    el('circle', { r: 14, fill: f.color }, item.g);
     el('text', { 'text-anchor': 'middle', dy: '0.35em', class: 'initials' }, item.g).textContent = f.initials;
-    label(item.g, f.name, 31);
+    label(item.g, f.name, 30);
   }
   function drawStation(station, people) {
     const p = at(station);
     const item = pin('meet', p, 0);
-    el('circle', { r: 17, class: 'halo' }, item.g);
-    el('circle', { r: 9, class: 'core' }, item.g);
+    el('circle', { r: 16, class: 'halo' }, item.g);
+    el('circle', { r: 6.5, class: 'core' }, item.g);
     // Put the name on whichever side has fewer friends' pins close by.
-    const { k } = fit(focus);
-    const near = people.filter((q) => Math.abs(q.x - p.x) < 110 * k && Math.abs(q.y - p.y) < 100 * k);
+    const near = people.filter((q) => Math.abs(q.x - p.x) < 110 * cam.k && Math.abs(q.y - p.y) < 100 * cam.k);
     const above = near.filter((q) => q.y < p.y).length;
-    label(item.g, station.name, above > near.length - above ? 39 : -26);
+    label(item.g, station.name, above > near.length - above ? 37 : -25);
     return item;
   }
 
   function clear() {
     cancelAnimationFrame(frame);
-    moving = false;
+    // If a flight was interrupted, carry on from whichever picture is more complete.
+    if (current && spare.cam && Number(spare.canvas.style.opacity) > 0.5) [ground, spare] = [spare, ground];
+    ground.canvas.style.opacity = 1;
+    spare.canvas.style.opacity = 0;
+    spare.cam = null;
+    current = null;
     pins = [];
     scene = null;
     routes.replaceChildren();
     overlay.replaceChildren();
-    svg.classList.remove('tracing');
-    spread.canvas.style.transform = '';
-    spread.canvas.classList.remove('settled');
-    wipe(spread);
+    wipe();
   }
-
-  function animate(ms, draw, done) {
-    cancelAnimationFrame(frame);
-    moving = false;
-    if (calm.matches || ms === 0) { draw(ms); done?.(); return; }
-    moving = true;
-    const t0 = performance.now();
-    const step = (now) => {
-      const t = clamp(now - t0, 0, ms);
-      draw(t);
-      if (t < ms) frame = requestAnimationFrame(step);
-      else { moving = false; done?.(); }
-    };
-    frame = requestAnimationFrame(step);
-  }
-  function glide(ms, to, faded, done) {
-    const from = cam, was = dim;
-    const still = from.k === to.k && from.x === to.x && from.y === to.y && was === faded;
-    animate(still ? 0 : ms, (t) => {
-      const e = ms ? ease(t / ms) : 1;
-      dim = still ? faded : mix(was, faded, e);
-      look(still ? to : { x: mix(from.x, to.x, e), y: mix(from.y, to.y, e), k: mix(from.k, to.k, e) });
-    }, done);
+  function wipe() {
+    const { ctx, canvas } = spread;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.style.transform = '';
+    canvas.classList.remove('settled');
   }
 
   // Show the starting points only.
@@ -205,7 +266,7 @@ export function createMap(wrap, { onPick }) {
     clear();
     friends.forEach(person);
     focus = HOME;
-    glide(600, fit(HOME), 0);
+    fly(fit(HOME), false);
   }
 
   /* ---------- spreading lines ---------- */
@@ -232,7 +293,6 @@ export function createMap(wrap, { onPick }) {
       return (l[0] > x0 && l[0] < x1 && l[1] > y0 && l[1] < y1) || (l[n] > x0 && l[n] < x1 && l[n + 1] > y0 && l[n + 1] < y1);
     };
   };
-  const lineWidth = () => clamp(0.5, 1.2 * cam.k, 3.5 * cam.k);
 
   // Lines growing from each pin along every road at one speed, branching at each junction.
   // Each frame draws only the newly covered stretch.
@@ -240,8 +300,9 @@ export function createMap(wrap, { onPick }) {
     const { ctx } = spread, inView = visible(cam);
     const fronts = friends.map((f) => ({ color: f.color, branches: f.branches.filter(inView), next: 0, live: [] }));
     let before = 0;
-    aim(ctx);
-    ctx.lineWidth = lineWidth();
+    spread.cam = cam;
+    aim(ctx, cam);
+    ctx.lineWidth = clamp(0.5, 1.1 * cam.k, 3 * cam.k);
     return (now) => {
       for (const f of fronts) {
         while (f.next < f.branches.length && f.branches[f.next].t <= now) f.live.push(f.branches[f.next++]);
@@ -255,23 +316,6 @@ export function createMap(wrap, { onPick }) {
       }
       before = now;
     };
-  }
-
-  // Redraw all the finished lines at the current camera.
-  function repaint() {
-    if (!scene?.painted) return;
-    const { ctx } = spread, inView = visible(cam);
-    spread.canvas.style.transform = '';
-    wipe(spread);
-    aim(ctx);
-    ctx.lineWidth = lineWidth();
-    for (const f of scene.friends) {
-      ctx.beginPath();
-      for (const b of f.branches) if (inView(b)) extend(ctx, b.line, 0, b.len);
-      ctx.strokeStyle = f.color;
-      ctx.stroke();
-    }
-    scene.painted = { ...cam, ...size() };
   }
 
   /* ---------- routes ---------- */
@@ -296,23 +340,20 @@ export function createMap(wrap, { onPick }) {
   // Spread out from everyone, then retrace the shortest routes, then carry on to the station.
   function play({ friends, reach, spot, station, onward }, done) {
     clear();
-    svg.classList.add('tracing');
     const starts = friends.map((f) => at(f.place));
     focus = [...starts, spot, at(station)];
+    for (const { route: r } of friends) for (let i = 0; i < r.length; i += 2) focus.push({ x: r[i], y: r[i + 1] });
     friends.forEach(person);
-    const mine = scene = { friends, starts, painted: null };
+    const mine = scene = { friends, starts, spot };
     const next = (fn) => () => { if (scene === mine) fn(); };
 
-    glide(FLY, fit(focus), 1, next(() => {
+    fly(fit(focus), true, next(() => {
       const advance = grow(friends);
       animate(SPREAD, (t) => advance(reach * (t / SPREAD)), next(() => {
-        scene.painted = { ...cam, ...size() };
+        scene.settled = true;
         const mid = pin('middle', spot, 0);
-        el('path', { d: 'M0-8L8 0L0 8L-8 0Z' }, mid.g);
-        animate(PAUSE, (t) => {
-          mid.s = easeOut(clamp(t / 250));
-          place(mid);
-        }, next(() => {
+        el('circle', { r: 6 }, mid.g);
+        animate(PAUSE, (t) => { mid.s = easeOut(clamp(t / 250)); place(mid); }, next(() => {
           spread.canvas.classList.add('settled');
           const lines = friends.map((f) => drawRoute(f.route, f.color, ''));
           animate(TRACE, (t) => lines.forEach((l) => l.show(ease(t / TRACE))), next(() => arrive(station, onward, done)));
@@ -324,64 +365,69 @@ export function createMap(wrap, { onPick }) {
   function arrive(station, onward, done) {
     scene.hop?.remove();
     if (scene.meet) { scene.meet.g.remove(); pins = pins.filter((p) => p !== scene.meet); }
-    scene.hop = drawRoute(onward, '#14202b', 'onward');
+    scene.hop = drawRoute(onward, INK, 'onward');
     scene.meet = drawStation(station, scene.starts);
+    const { hop, meet } = scene;
     animate(HOP, (t) => {
-      scene.hop.show(ease(clamp(t / (HOP * 0.7))));
-      scene.meet.s = easeOut(clamp((t / HOP - 0.55) / 0.45));
-      place(scene.meet);
+      hop.show(ease(clamp(t / (HOP * 0.7))));
+      meet.s = easeOut(clamp((t / HOP - 0.5) / 0.5));
+      place(meet);
     }, done);
   }
 
   // Swap to one of the other nearby stations without replaying everything.
   function switchStation(station, onward) {
-    if (!scene?.meet) return;
-    focus = [...focus, at(station)];
-    const mine = scene;
-    glide(400, fit(focus), 1, () => {
-      if (scene !== mine) return;
-      repaint();
-      arrive(station, onward);
-    });
+    if (scene?.meet) arrive(station, onward);
   }
 
   svg.addEventListener('click', (e) => {
-    const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const box = svg.getBoundingClientRect(), { w, h } = size();
+    const x = cam.x + (e.clientX - box.left - w / 2) * cam.k, y = cam.y + (e.clientY - box.top - h / 2) * cam.k;
     let near = null, best = 12 * cam.k;
-    for (const s of STATIONS) {
-      const p = at(s), d = Math.hypot(p.x - point.x, p.y - point.y);
-      if (d < best) { best = d; near = s; }
+    for (const s of stops) {
+      const d = Math.hypot(s.x - x, s.y - y);
+      if (d < best) { best = d; near = s.station; }
     }
-    onPick(near ? { label: near.name, lat: near.lat, lng: near.lng } : { label: 'Pinned on map', ...unproject(point.x, point.y) });
+    onPick(near ? { label: near.name, lat: near.lat, lng: near.lng } : { label: 'Pinned on map', ...unproject(x, y) });
   });
 
   function resize() {
     const { w, h } = size(), r = dpr();
-    for (const { canvas } of [ground, spread]) {
+    for (const { canvas } of [ground, spare, spread]) {
       canvas.width = Math.round(w * r);
       canvas.height = Math.round(h * r);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
     }
   }
-  let last = size();
+  // Redraw everything where it stands, for a new window size, the road data or the web font arriving.
+  function refresh(sized) {
+    skip();
+    if (sized) resize();
+    const c = fit(focus);
+    paint(ground, c);
+    look(c);
+    if (scene?.settled) {
+      wipe();
+      grow(scene.friends)(Infinity);
+      spread.canvas.classList.add('settled');
+    }
+  }
   resize();
-  look(fit(HOME));
+  cam = fit(HOME);
+  paint(ground, cam);
+  look(cam);
+  let last = size();
   new ResizeObserver(() => {
-    const now = size(), was = last;
-    if (now.w === was.w && now.h === was.h) return;
+    const now = size();
+    if (now.w === last.w && now.h === last.h) return;
     last = now;
-    resize();
-    if (moving) { look(cam); return repaint(); }
-    if (!scene || now.w !== was.w) { look(fit(focus)); return repaint(); }
-    // The answer panel took some height: hold the picture still, then glide to the new fit.
-    look({ ...cam, y: cam.y + ((now.h - was.h) * cam.k) / 2 });
-    repaint();
-    glide(500, fit(focus), 1, repaint);
+    refresh(true);
   }).observe(wrap);
+  document.fonts?.ready.then(() => { if (!current) refresh(false); });
 
   return {
-    showPeople, play, switchStation,
+    showPeople, play, skip, switchStation,
     setRoads(net) {
       roads = ROADS.map(() => new Path2D());
       net.lines.forEach((l, e) => {
@@ -389,7 +435,7 @@ export function createMap(wrap, { onPick }) {
         p.moveTo(l[0], l[1]);
         for (let i = 2; i < l.length; i += 2) p.lineTo(l[i], l[i + 1]);
       });
-      look(cam);
+      refresh(false);
     },
   };
 }

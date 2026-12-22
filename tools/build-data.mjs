@@ -1,12 +1,12 @@
 // Turns raw Overpass responses into js/data.js (stations, lines, coast, water).
-// Usage: node tools/build-data.mjs rail.json coast.json water.json
+// Usage: node tools/build-data.mjs rail.json coast.json water.json lrt.json
 // The queries that produce those files are in the README.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { inSingapore, project } from '../js/geo.js';
 
-const [railPath, coastPath, waterPath] = process.argv.slice(2);
+const [railPath, coastPath, waterPath, lrtPath] = process.argv.slice(2);
 const load = (p) => JSON.parse(readFileSync(p, 'utf8')).elements;
-const rail = load(railPath);
+const rail = [...load(railPath), ...load(lrtPath)];
 const nodes = new Map(rail.filter((e) => e.type === 'node').map((e) => [e.id, e]));
 const ways = new Map(rail.filter((e) => e.type === 'way').map((e) => [e.id, e]));
 const rels = new Map(rail.filter((e) => e.type === 'relation').map((e) => [e.id, e]));
@@ -22,6 +22,12 @@ const ROUTES = [
   { rel: 7981668, prefix: 'CC', line: 'CCL', codes: { 'Marina Bay': 33, Bayfront: 34 } },
   { rel: 2313458, prefix: 'DT', line: 'DTL', name: 'Downtown Line', color: '#0354a6' },
   { rel: 9627856, prefix: 'TE', line: 'TEL', name: 'Thomson-East Coast Line', color: '#9d5b25', reverse: true, skip: [10, 21] },
+  // LRT loops name every stop, because they pass their hub station twice.
+  { rel: 9664084, line: 'BPL', name: 'Bukit Panjang LRT', color: '#748477', light: true, codes: {'Choa Chu Kang': 'BP1', 'South View': 'BP2', 'Keat Hong': 'BP3', 'Teck Whye': 'BP4', Phoenix: 'BP5', 'Bukit Panjang': 'BP6', Petir: 'BP7', Pending: 'BP8', Bangkit: 'BP9', Fajar: 'BP10', Segar: 'BP11', Jelapang: 'BP12', Senja: 'BP13'} },
+  { rel: 2312985, line: 'SKL', name: 'Sengkang LRT', color: '#748477', light: true, codes: {Sengkang: 'STC', Compassvale: 'SE1', Rumbia: 'SE2', Bakau: 'SE3', Kangkar: 'SE4', Ranggung: 'SE5'} },
+  { rel: 9663108, line: 'SKL', codes: {'Cheng Lim': 'SW1', Farmway: 'SW2', Kupang: 'SW3', Thanggam: 'SW4', Fernvale: 'SW5', Layar: 'SW6', Tongkang: 'SW7', Renjong: 'SW8'} },
+  { rel: 9663919, line: 'PGL', name: 'Punggol LRT', color: '#748477', light: true, codes: {Punggol: 'PTC', Cove: 'PE1', Meridian: 'PE2', 'Coral Edge': 'PE3', Riviera: 'PE4', Kadaloor: 'PE5', Oasis: 'PE6', Damai: 'PE7'} },
+  { rel: 9663920, line: 'PGL', codes: {'Sam Kee': 'PW1', 'Teck Lee': 'PW2', 'Punggol Point': 'PW3', Samudera: 'PW4', Nibong: 'PW5', Sumang: 'PW6', 'Soo Teck': 'PW7'} },
 ];
 
 const lines = {};
@@ -48,18 +54,22 @@ const path = (pts) => 'M' + pts.map((p) => p.map((v) => round(v)).join(' ')).joi
 
 for (const r of ROUTES) {
   const rel = rels.get(r.rel);
-  const line = (lines[r.line] ??= { name: r.name, color: r.color, d: '' });
+  const line = (lines[r.line] ??= { name: r.name, color: r.color, light: r.light, d: '' });
   let stops = rel.members.filter((m) => /stop/.test(m.role)).map((m) => nodes.get(m.ref));
   if (r.reverse) stops = stops.reverse();
   let n = 0;
+  const done = new Set();
   for (const s of stops) {
-    const name = s.tags['name:en'] || s.tags.name;
+    const name = (s.tags['name:en'] || s.tags.name).replace(/ - .*/, '');
+    if (done.has(name)) continue;
+    done.add(name);
     if (r.drop?.includes(name)) continue;
     if (r.codes && !r.codes[name]) continue;
     do n++; while (r.skip?.includes(n));
+    const known = stations.has(name), code = r.codes?.[name] ?? n;
     const st = stations.get(name) ?? { name, codes: [], pts: [] };
-    st.codes.push({ code: r.prefix + (r.codes?.[name] ?? n), line: r.line });
-    st.pts.push([s.lat, s.lon]);
+    st.codes.push({ code: r.light || r.prefix === undefined ? code : r.prefix + code, line: r.line });
+    if (!known || r.prefix) st.pts.push([s.lat, s.lon]);
     stations.set(name, st);
   }
   for (const m of rel.members) {
@@ -93,7 +103,31 @@ function stitch(geometries, mayReverse) {
   }
   return closed;
 }
-const rings = stitch(load(coastPath).map((w) => w.geometry), false);
+const coast = load(coastPath).map((w) => w.geometry);
+const rings = stitch(coast, false);
+
+// Johor's coast runs off the edge of the data, so join the stretches and close them out of view.
+const used = new Set(), stretches = [];
+for (const first of coast) {
+  if (used.has(first) || coast.some((g) => g !== first && same(g.at(-1), first[0]))) continue;
+  const run = [...first];
+  used.add(first);
+  for (let g; (g = coast.find((c) => !used.has(c) && same(c[0], run.at(-1))));) { used.add(g); run.push(...g.slice(1)); }
+  if (!same(run[0], run.at(-1)) && Math.max(...run.map((p) => p.lat)) > 1.4) stretches.push(run);
+}
+const corner = (lat, lon) => { const p = project(lat, lon); return [p.x, p.y]; };
+stretches.sort((a, b) => a[0].lon - b[0].lon);
+// Beyond the data: a rough outline of the coast to the west, then well out of view.
+let west = [[1.56, 103.36], [1.48, 103.39], [1.40, 103.41], [1.335, 103.437], [1.295, 103.475], [1.268, 103.503], [1.274, 103.522],
+  [1.302, 103.533], [1.318, 103.552], [1.332, 103.561], [1.336, 103.580], [1.3454, 103.595]].map(([lat, lon]) => corner(lat, lon));
+for (let n = 0; n < 3; n++) { // round the corners
+  west = [west[0], ...west.slice(1).flatMap((b, k) => {
+    const a = west[k];
+    return [[a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]];
+  }), west.at(-1)];
+}
+const beyond = [corner(1.36, 104.29), corner(1.6, 104.6), corner(2.2, 104.6), corner(2.2, 103)];
+const johor = path([...west, ...stretches.flatMap((g) => simplify(g.map(xy), 0.3)), ...beyond]) + 'Z';
 const area = (r) => Math.abs(r.reduce((s, p, i) => {
   const q = r[(i + 1) % r.length];
   return s + p[0] * q[1] - q[0] * p[1];
@@ -147,6 +181,7 @@ writeFileSync(new URL('../js/data.js', import.meta.url),
   `export const LINES = ${JSON.stringify(lines)};\n` +
   `export const STATIONS = ${JSON.stringify(outStations).replaceAll('},{"name"', '},\n{"name"')};\n` +
   `export const LAND = ${JSON.stringify(land)};\n` +
+  `export const JOHOR = ${JSON.stringify(johor)};\n` +
   `export const WATER = ${JSON.stringify(water)};\n` +
   `export const RIVERS = ${JSON.stringify(rivers)};\n` +
   `export const RESERVOIRS = ${JSON.stringify(labels)};\n`);

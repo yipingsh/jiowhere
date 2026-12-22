@@ -30,6 +30,13 @@ test('station data is sound', () => {
   assert.equal(code('Dhoby Ghaut'), 'CC1,NE6,NS24');
   assert.equal(code('Outram Park'), 'EW16,NE3,TE17');
   assert.equal(code('Tampines'), 'DT32,EW2');
+  assert.equal(code('Choa Chu Kang'), 'BP1,NS4');
+  assert.equal(code('Bukit Panjang'), 'BP6,DT1');
+  assert.equal(code('Sengkang'), 'NE16,STC');
+  assert.equal(code('Punggol'), 'NE17,PTC');
+  const only = (prefix) => codes.filter((c) => c.startsWith(prefix)).length;
+  assert.deepEqual(['BP', 'SE', 'SW', 'PE', 'PW'].map(only), [13, 5, 8, 7, 7]);
+  assert.equal(STATIONS.length, 184);
 });
 
 test('stations match by name start, word start and code', () => {
