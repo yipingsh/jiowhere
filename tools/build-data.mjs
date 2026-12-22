@@ -1,10 +1,10 @@
 // Turns raw Overpass responses into js/data.js (stations, lines, coast, water).
-// Usage: node tools/build-data.mjs rail.json coast.json water.json lrt.json
+// Usage: node tools/build-data.mjs rail.json coast.json water.json lrt.json soon.json
 // The queries that produce those files are in the README.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { inSingapore, project } from '../js/geo.js';
 
-const [railPath, coastPath, waterPath, lrtPath] = process.argv.slice(2);
+const [railPath, coastPath, waterPath, lrtPath, soonPath] = process.argv.slice(2);
 const load = (p) => JSON.parse(readFileSync(p, 'utf8')).elements;
 const rail = [...load(railPath), ...load(lrtPath)];
 const nodes = new Map(rail.filter((e) => e.type === 'node').map((e) => [e.id, e]));
@@ -30,7 +30,17 @@ const ROUTES = [
   { rel: 9663920, line: 'PGL', codes: {'Sam Kee': 'PW1', 'Teck Lee': 'PW2', 'Punggol Point': 'PW3', Samudera: 'PW4', Nibong: 'PW5', Sumang: 'PW6', 'Soo Teck': 'PW7'} },
 ];
 
+// Track that is finished but not yet open, with LTA's announced opening day. Ways run in order from the
+// last open station; "-" means against the direction they are mapped in. Once open, move these into ROUTES.
+const SOON = [
+  { opens: '2026-12-26', line: 'TEL', from: 'Bayshore', ways: [-1296061288, -1388559110, -1388559119, 1388559120],
+    stops: { 'Bedok South': [12853507550, 'TE30'], 'Sungei Bedok': [12853507543, 'TE31'] } },
+  { opens: '2026-12-26', line: 'DTL', from: 'Expo', ways: [1388559109, 1388559113, -1388559115],
+    stops: { Xilin: [12853507533, 'DT36'], 'Sungei Bedok': [12853507556, 'DT37'] } },
+];
+
 const lines = {};
+const tracks = {};
 const stations = new Map();
 const round = (n, d = 1) => +n.toFixed(d);
 
@@ -76,7 +86,7 @@ for (const r of ROUTES) {
     if (m.type !== 'way' || /platform/.test(m.role)) continue;
     const w = ways.get(m.ref);
     if (w?.tags?.railway && w.tags.railway !== 'platform') {
-      line.d += path(simplify(w.nodes.map((id) => xy(nodes.get(id))), 0.15));
+      (tracks[r.line] ??= []).push(w.nodes.map((id) => xy(nodes.get(id))));
     }
   }
 }
@@ -85,6 +95,59 @@ const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
 const outStations = [...stations.values()].map(({ name, codes, pts }) => ({
   name, codes, lat: round(mean(pts.map((p) => p[0])), 5), lng: round(mean(pts.map((p) => p[1])), 5),
 }));
+
+// Tracks run on past the last station into depots and turnbacks. Cut each loose end back to its station.
+const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function nearestOn(pts, p) {
+  let best = { away: Infinity };
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]], len = gap(a, b) ** 2 || 1;
+    const t = Math.min(1, Math.max(0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / len));
+    const at = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], away = gap(at, p);
+    if (away < best.away) best = { away, at, i };
+  }
+  return best;
+}
+const after = (pts, p) => { const { at, i } = nearestOn(pts, p); return [at, ...pts.slice(i)]; };
+const touches = (a, b) => gap(a, b) < 1e-6;
+for (const [key, ways] of Object.entries(tracks)) {
+  const stops = outStations.filter((s) => s.codes.some((c) => c.line === key)).map((s) => ({ name: s.name, at: xy({ lat: s.lat, lon: s.lng }) }));
+  const loose = (p) => ways.flatMap((w) => [w[0], w.at(-1)]).filter((q) => touches(p, q)).length === 1;
+  for (const end of ways.flatMap((w) => [w[0], w.at(-1)]).filter(loose)) {
+    // Follow the track inwards for up to 3 km, remembering where it comes closest to the end station.
+    const stop = stops.reduce((a, b) => (gap(b.at, end) < gap(a.at, end) ? b : a));
+    const chain = [];
+    let p = end, run = 0, best = { away: Infinity };
+    while (run < 60) {
+      const next = ways.filter((w) => !chain.includes(w) && (touches(w[0], p) || touches(w.at(-1), p)));
+      if (next.length !== 1) break;
+      const w = next[0];
+      if (!touches(w[0], p)) w.reverse();
+      chain.push(w);
+      const near = nearestOn(w, stop.at);
+      if (near.away < best.away) best = { away: near.away, n: chain.length - 1 };
+      p = w.at(-1);
+      run += w.reduce((s, q, i) => s + (i ? gap(q, w[i - 1]) : 0), 0);
+    }
+    if (best.away > 3) throw new Error(`${key}: loose end near ${stop.name} never reaches it`);
+    for (const w of chain.slice(0, best.n)) ways.splice(ways.indexOf(w), 1);
+    ways[ways.indexOf(chain[best.n])] = after(chain[best.n], stop.at);
+  }
+  lines[key].d = ways.map((w) => path(simplify(w, 0.15))).join('');
+}
+
+const soon = new Map(load(soonPath).map((e) => [e.id, e]));
+const extensions = SOON.map(({ opens, line, from, ways, stops }) => {
+  const start = outStations.find((s) => s.name === from);
+  const added = Object.entries(stops).map(([name, [id, code]]) => {
+    const { lat, lon } = soon.get(id);
+    return { name, codes: [{ code, line }], lat: round(lat, 5), lng: round(lon, 5) };
+  });
+  let track = ways.flatMap((id) => { const g = soon.get(Math.abs(id)).geometry.map(xy); return id < 0 ? g.reverse() : g; });
+  track = after(track, xy({ lat: start.lat, lon: start.lng }));
+  track = after(track.reverse(), xy({ lat: added.at(-1).lat, lon: added.at(-1).lng })).reverse();
+  return { opens, line, d: path(simplify(track, 0.15)), stations: added };
+});
 
 // Stitch coastline ways into closed island rings; the Johor mainland never closes, so it drops out.
 const same = (a, b) => a.lat === b.lat && a.lon === b.lon;
@@ -114,12 +177,16 @@ const tekong = rings.find((r) => inside([middleOfTekong.x, middleOfTekong.y], r)
 // The same goes for Tekong's small neighbours, some of which belong to Johor.
 const northEast = project(1.37, 104.005);
 const beyondChangi = (ring) => ring.every(([x, y]) => x > northEast.x && y < northEast.y);
-const onTekong = (ring) => ring.some((p) => inside(p, tekong));
+// Of the southern islands, keep only Sentosa and those beside it.
+const southOfSentosa = project(1.245, 104).y;
+const farSouth = (ring) => mean(ring.map((p) => p[1])) > southOfSentosa;
+const gone = rings.filter((r) => r === tekong || beyondChangi(r) || farSouth(r));
+const onGone = (ring) => ring.some((p) => gone.some((r) => inside(p, r)));
 const area = (r) => Math.abs(r.reduce((s, p, i) => {
   const q = r[(i + 1) % r.length];
   return s + p[0] * q[1] - q[0] * p[1];
 }, 0) / 2);
-const land = rings.filter((r) => r !== tekong && !beyondChangi(r) && area(r) > 6).sort((a, b) => area(b) - area(a))
+const land = rings.filter((r) => !gone.includes(r) && area(r) > 6).sort((a, b) => area(b) - area(a))
   .map((r) => path(simplify(r, 0.3)) + 'Z').join('');
 
 // Inland water: polygons (reservoirs, wide rivers) plus centre lines for narrow rivers and canals.
@@ -128,12 +195,12 @@ let water = '', rivers = '';
 const reservoirs = new Map();
 for (const e of load(waterPath)) {
   if (e.tags.waterway) {
-    if (inBounds(e.geometry) && !onTekong(e.geometry.map(xy)) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
+    if (inBounds(e.geometry) && !onGone(e.geometry.map(xy)) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
     continue;
   }
   const shapes = e.type === 'way' ? stitch([e.geometry], false)
     : stitch(e.members.filter((m) => m.type === 'way' && m.geometry).map((m) => m.geometry), true);
-  const big = shapes.filter((r) => area(r) > 1.2 && !onTekong(r));
+  const big = shapes.filter((r) => area(r) > 1.2 && !onGone(r));
   water += big.map((r) => path(simplify(r, 0.12)) + 'Z').join('');
   const largest = big.sort((a, b) => area(b) - area(a))[0];
   if (largest && /Reservoir$/.test(e.tags.name ?? '') && area(largest) > 100) {
@@ -167,6 +234,7 @@ writeFileSync(new URL('../js/data.js', import.meta.url),
   `// Generated by tools/build-data.mjs from OpenStreetMap data (ODbL). Do not edit by hand.\n` +
   `export const LINES = ${JSON.stringify(lines)};\n` +
   `export const STATIONS = ${JSON.stringify(outStations).replaceAll('},{"name"', '},\n{"name"')};\n` +
+  `export const EXTENSIONS = ${JSON.stringify(extensions)};\n` +
   `export const LAND = ${JSON.stringify(land)};\n` +
   `export const WATER = ${JSON.stringify(water)};\n` +
   `export const RIVERS = ${JSON.stringify(rivers)};\n` +

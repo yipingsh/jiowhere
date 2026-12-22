@@ -27,20 +27,29 @@ main { position: relative; height: 100dvh; overflow: hidden; }
 .map-wrap canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform, opacity; }
 .map-wrap .spread { z-index: 2; transition: opacity 0.5s; }
 .map-wrap .spread.settled { opacity: 0.24; }
-#map { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; display: block; }
+#map { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .placing #map { cursor: crosshair; }
+#map.over-pin { cursor: move; }
+#map.dragging { cursor: grabbing; }
+.zoom { position: absolute; z-index: 4; right: 16px; bottom: 36px; display: grid; background: #fff; border-radius: 10px; box-shadow: 0 1px 2px rgb(23 33 43 / 0.1), 0 4px 14px rgb(23 33 43 / 0.14); }
+.zoom button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; }
+.zoom button + button { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
+.zoom button:nth-child(2) { border-radius: 0; }
+.zoom button:hover { background: var(--wash); }
 #map g { pointer-events: none; }
 .routes path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: calc(var(--k) * 4.5px); }
 .routes .casing { stroke: #fff; stroke-width: calc(var(--k) * 8.5px); }
 .middle circle { fill: #fff; stroke: var(--ink); stroke-width: 2.5; }
-.person circle { stroke: #fff; stroke-width: 2.5; }
+.person path { stroke: #fff; stroke-width: 2.5; }
 .initials { fill: #fff; font-size: 12px; font-weight: 700; }
 .label { font-size: 13px; font-weight: 600; fill: var(--ink); stroke: #fff; stroke-width: 3.5; stroke-linejoin: round; paint-order: stroke; }
 .meet .halo { fill: var(--yellow); stroke: var(--ink); stroke-width: 3; }
 .meet .core { fill: var(--ink); }
 .meet .label { font-size: 17px; font-weight: 700; stroke-width: 4.5; }
-.credit { position: absolute; z-index: 4; right: 0; bottom: 0; padding: 3px 8px; font-size: 11px; color: var(--muted); background: rgb(255 255 255 / 0.75); border-top-left-radius: 6px; text-decoration: none; }
-.credit:hover { text-decoration: underline; }
+.credit { position: absolute; z-index: 4; right: 0; bottom: 0; padding: 3px 8px; font-size: 11px; color: var(--muted); background: rgb(255 255 255 / 0.75); border-top-left-radius: 6px; }
+.credit a { color: inherit; text-decoration: none; }
+.credit a:hover { text-decoration: underline; }
+.credit img { vertical-align: -3px; }
 
 /* Panel */
 .panel {
@@ -116,6 +125,7 @@ h3 { font-size: 0.875rem; font-weight: 600; margin: 22px 0 4px; }
 @media (max-width: 800px) {
   main { height: auto; min-height: 100dvh; overflow: visible; display: flex; flex-direction: column; background: #fff; }
   .map-wrap { position: relative; inset: auto; flex: none; height: 46dvh; }
+  .zoom { top: 12px; bottom: auto; right: 12px; }
   .credit { bottom: 16px; border-radius: 6px 0 0 6px; }
   .panel { position: relative; top: 0; left: 0; width: auto; max-height: none; flex: 1; margin-top: -16px; border-radius: 16px 16px 0 0; box-shadow: 0 -4px 16px rgb(23 33 43 / 0.1); }
   #setup, #answer { flex: 1; }

@@ -1,7 +1,9 @@
 // The map. Terrain is drawn to canvases once per camera position and moved with CSS transforms, so
 // zooming never redraws the road network. Pins and highlighted routes sit on top in SVG.
-import { LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
-import { project, unproject } from './geo.js';
+import { LAND, RESERVOIRS, RIVERS, WATER } from './data.js';
+import { LINES, STATIONS } from './network.js';
+import { VIEW, project, unproject } from './geo.js';
+import { tilesFor } from './tiles.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const el = (tag, attrs = {}, parent) => {
@@ -16,7 +18,7 @@ const easeOut = (t) => 1 - (1 - t) ** 3;
 const mix = (a, b, t) => a + (b - a) * t;
 const at = (p) => project(p.lat, p.lng);
 
-const HOME = [{ x: 15, y: 25 }, { x: 975, y: 590 }];
+const HOME = [{ x: 15, y: 25 }, { x: 975, y: 535 }];
 const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4';
 // Per road class: colour, and width in map units with a floor and ceiling in screen pixels.
 const ROADS = [
@@ -25,12 +27,16 @@ const ROADS = [
   { color: '#d6dbdb', w: 0.5, min: 0.6, max: 4 },
   { color: '#e3e6e5', w: 0.3, min: 0.35, max: 3 },
 ];
+const CLOSEST = 0.008;  // map units per pixel at full zoom, about 0.4 m
+const STREETS = 0.14;   // closer than this, street-level tiles take over
+const HEAD = 23;        // how far a pin's round head sits above its tip, in pixels
+const CELL = 60;        // roads are grouped into squares this size, so only those in view are drawn
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 // Timeline, in ms
 const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 
-export function createMap(wrap, { onPick, onUnpin, insets }) {
+export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   const svg = wrap.querySelector('svg');
   const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
   let [ground, spare] = [...wrap.querySelectorAll('.ground')].map(layer);
@@ -52,9 +58,11 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   let fast = false;
   let pins = [];       // things kept at constant screen size: { g, x, y, s }
   let scene = null;
+  let manual = false;  // whether the person has zoomed or panned away from the automatic view
 
   const size = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
-  const dpr = () => Math.min(2, devicePixelRatio || 1);
+  // Match the screen's real pixels, within a sane total for very large windows.
+  const dpr = () => { const { w, h } = size(); return Math.min(devicePixelRatio || 1, Math.sqrt(1.2e7 / (w * h))); };
   let ratio = dpr();   // the pixel scaling the canvases are currently sized for
   const alike = (a, b) => a && b && a.x === b.x && a.y === b.y && a.k === b.k;
 
@@ -106,9 +114,15 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   /* ---------- terrain ---------- */
 
   function paint(target, c) {
-    const { ctx, canvas } = target, { k } = c;
+    const { ctx, canvas } = target, { k } = c, { w, h } = size();
     target.cam = c;
     target.dim = dim;
+    const x0 = c.x - (w * k) / 2, x1 = c.x + (w * k) / 2, y0 = c.y - (h * k) / 2, y1 = c.y + (h * k) / 2;
+    const close = k < STREETS && (!dim || manual);
+    const a = unproject(x0, y0), b = unproject(x1, y1);
+    const tiles = close ? tilesFor({ west: a.lng, north: a.lat, east: b.lng, south: b.lat }, k, ratio, redrawSoon) : [];
+    const covered = close && tiles.every((t) => t.ready);
+    onDetail(close);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.fillStyle = SEA;
@@ -120,14 +134,21 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
     ctx.fill(water, 'evenodd');
     ctx.lineWidth = clamp(0.4, 0.8 * k, 4 * k);
     ctx.stroke(rivers);
-    if (roads) {
+    if (roads && !covered) {
+      const near = roads.filter((r) => r.x1 > x0 && r.x0 < x1 && r.y1 > y0 && r.y0 < y1);
       for (let i = ROADS.length - 1; i >= 0; i--) {
-        const { color, w, min, max } = ROADS[i];
+        const { color, w: width, min, max } = ROADS[i];
         ctx.strokeStyle = color;
-        ctx.lineWidth = clamp(w, min * k, max * k);
-        ctx.stroke(roads[i]);
+        ctx.lineWidth = clamp(width, min * k, max * k);
+        for (const r of near) if (r.kind === i) ctx.stroke(r.path);
       }
     }
+    // Place tiles on whole pixels so no seams show between them.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const px = (x) => Math.round(((x - x0) / k) * ratio), py = (y) => Math.round(((y - y0) / k) * ratio);
+    for (const t of tiles) if (t.ready) ctx.drawImage(t.img, px(t.x0), py(t.y0), px(t.x1) - px(t.x0), py(t.y1) - py(t.y0));
+    if (covered) return; // the tiles carry their own rail lines, stations and names
+    aim(ctx, c);
     const small = size().w < 800;
     ctx.globalAlpha = dim ? 0.3 : 1;
     for (const { path, color, light } of rail) {
@@ -222,9 +243,9 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   }
   function person(f) {
     const item = pin('person', at(f.place));
-    el('circle', { r: 14, fill: f.color }, item.g);
-    el('text', { 'text-anchor': 'middle', dy: '0.35em', class: 'initials' }, item.g).textContent = f.initials;
-    label(item.g, f.name, 30);
+    el('path', { d: `M0 0C-3-7-13-12-13-${HEAD}A13 13 0 1 1 13-${HEAD}C13-12 3-7 0 0Z`, fill: f.color }, item.g);
+    el('text', { y: -HEAD, 'text-anchor': 'middle', dy: '0.35em', class: 'initials' }, item.g).textContent = f.initials;
+    label(item.g, f.name, 16);
   }
   function drawStation(station, people) {
     const p = at(station);
@@ -260,12 +281,17 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
     canvas.classList.remove('settled');
   }
 
-  // Show the starting points only.
-  function showPeople(friends) {
+  // Show the starting points only. Someone who has zoomed in stays there, unless the new pin is out of sight.
+  function showPeople(friends, added) {
+    if (scene) manual = false;
     clear();
     friends.forEach(person);
     focus = HOME;
-    fly(fit(HOME), false);
+    if (manual && added) {
+      const p = toScreen(at(added)), { w, h } = size();
+      if (p.x < insets().left || p.x > w || p.y < 0 || p.y > h - insets().bottom) manual = false;
+    }
+    if (manual) { dim = false; redraw(); } else fly(fit(HOME), false);
   }
 
   /* ---------- spreading lines ---------- */
@@ -339,6 +365,7 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   // Spread out from everyone, then retrace the shortest routes, then carry on to the station.
   function play({ friends, reach, spot, station, onward }, done) {
     clear();
+    manual = false;
     const starts = friends.map((f) => at(f.place));
     focus = [...starts, spot, at(station)];
     for (const { route: r } of friends) for (let i = 0; i < r.length; i += 2) focus.push({ x: r[i], y: r[i + 1] });
@@ -355,7 +382,7 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
         animate(PAUSE, (t) => { mid.s = easeOut(clamp(t / 250)); place(mid); }, next(() => {
           spread.canvas.classList.add('settled');
           const lines = friends.map((f) => drawRoute(f.route, f.color, ''));
-          animate(TRACE, (t) => lines.forEach((l) => l.show(ease(t / TRACE))), next(() => arrive(station, onward, done)));
+          animate(TRACE, (t) => lines.forEach((l) => l.show(ease(t / TRACE))), next(() => arrive(station, onward, () => { mine.done = true; done(); })));
         }));
       }));
     }));
@@ -379,25 +406,150 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
     if (scene?.meet) arrive(station, onward);
   }
 
-  svg.addEventListener('click', (e) => {
-    const box = svg.getBoundingClientRect(), { w, h } = size();
-    const x = cam.x + (e.clientX - box.left - w / 2) * cam.k, y = cam.y + (e.clientY - box.top - h / 2) * cam.k;
-    let near = null, best = 12 * cam.k;
-    for (const s of stops) {
-      const d = Math.hypot(s.x - x, s.y - y);
-      if (d < best) { best = d; near = s.station; }
-    }
-    onPick(near ? { label: near.name, lat: near.lat, lng: near.lng } : { label: 'Pinned on map', ...unproject(x, y) });
-  });
+  /* ---------- zooming, panning and placing ---------- */
 
-  svg.addEventListener('contextmenu', (e) => {
-    const box = svg.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
-    const people = pins.filter((p) => p.g.classList.contains('person'));
+  const local = (e) => { const box = svg.getBoundingClientRect(); return { x: e.clientX - box.left, y: e.clientY - box.top }; };
+  const toMap = (p) => { const { w, h } = size(); return { x: cam.x + (p.x - w / 2) * cam.k, y: cam.y + (p.y - h / 2) * cam.k }; };
+  const people = () => pins.filter((p) => p.g.classList.contains('person'));
+  const personAt = (p) => {
     let hit = -1, best = 22;
-    people.forEach((p, i) => {
-      const s = toScreen(p), d = Math.hypot(s.x - x, s.y - y);
+    people().forEach((q, i) => {
+      const s = toScreen(q), d = Math.hypot(s.x - p.x, s.y - HEAD * 0.8 - p.y);
       if (d <= best) { best = d; hit = i; } // on a tie, the later pin is the one drawn on top
     });
+    return hit;
+  };
+  // A spot on the map as a place, snapping to a station when the pointer is right on one.
+  function placeAt(p) {
+    const q = toMap(p);
+    let near = null, best = 12 * cam.k;
+    for (const s of stops) {
+      const d = Math.hypot(s.x - q.x, s.y - q.y);
+      if (d < best) { best = d; near = s.station; }
+    }
+    return near ? { label: near.name, lat: near.lat, lng: near.lng } : { label: 'Pinned on map', pinned: true, ...unproject(q.x, q.y) };
+  }
+
+  // Gestures wait until the animation has finished; a camera flight just jumps to its end.
+  function ready() {
+    if (scene && !scene.done) return false;
+    if (current) skip();
+    return true;
+  }
+  const limit = (c) => ({
+    x: clamp(c.x, 0, VIEW.w), y: clamp(c.y, 0, VIEW.h), k: clamp(c.k, CLOSEST, Math.max(fit(HOME).k, CLOSEST)),
+  });
+  // Where the camera must be to zoom by a factor while the point under the pointer stays put.
+  function zoomed(factor, p) {
+    const { w, h } = size(), q = toMap(p);
+    const { k } = limit({ ...cam, k: cam.k * factor });
+    return limit({ x: q.x - (p.x - w / 2) * k, y: q.y - (p.y - h / 2) * k, k });
+  }
+  function move(c) {
+    manual = true;
+    look(limit(c));
+    redrawSoon();
+  }
+
+  // Redraw sharply at the current camera. While a gesture runs, this happens a few times a second.
+  let timer = 0;
+  function redrawSoon() {
+    timer ||= setTimeout(() => { timer = 0; redraw(); }, 110);
+  }
+  function redraw() {
+    if (current || (scene && !scene.done)) return;
+    paint(ground, cam);
+    look(cam);
+    if (scene) repaintSpread();
+  }
+  function repaintSpread() {
+    wipe();
+    grow(scene.friends)(Infinity);
+    spread.canvas.classList.add('settled');
+  }
+
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (!ready()) return;
+    const step = e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? 0.012 : 0.003);
+    move(zoomed(Math.exp(clamp(step, -0.6, 0.6)), local(e)));
+  }, { passive: false });
+
+  function zoomBy(factor) {
+    if (!ready()) return;
+    const { w, h } = size(), cover = insets(), from = cam;
+    const p = { x: (w + cover.left) / 2, y: (h - cover.bottom) / 2 };
+    const to = zoomed(factor, p);
+    manual = true;
+    animate(220, (t) => {
+      const e = easeOut(t / 220), k = from.k * (to.k / from.k) ** e;
+      const f = Math.abs(to.k - from.k) < 1e-9 ? e : (k - from.k) / (to.k - from.k);
+      look(e === 1 ? to : { x: mix(from.x, to.x, f), y: mix(from.y, to.y, f), k });
+    }, redraw);
+  }
+  function resetView() {
+    if (!ready()) return;
+    manual = false;
+    fly(fit(focus), dim, () => { if (scene) repaintSpread(); });
+  }
+
+  const touches = new Map();
+  let dragged = false, held = null;
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const p = local(e);
+    if (!touches.size) dragged = false;
+    touches.set(e.pointerId, p);
+    svg.setPointerCapture(e.pointerId);
+    const hit = scene || touches.size > 1 ? -1 : personAt(p);
+    const item = people()[hit], tip = item && toScreen(item);
+    held = item ? { index: hit, item, dx: tip.x - p.x, dy: tip.y - p.y } : null;
+  });
+  svg.addEventListener('pointermove', (e) => {
+    const p = local(e), was = touches.get(e.pointerId);
+    if (!was) { svg.classList.toggle('over-pin', !scene && e.pointerType === 'mouse' && personAt(p) >= 0); return; }
+    if (!dragged && touches.size === 1 && Math.hypot(p.x - was.x, p.y - was.y) < 5) return;
+    if (!ready()) return;
+    dragged = true;
+    svg.classList.add('dragging');
+    if (held) {
+      Object.assign(held.item, toMap({ x: p.x + held.dx, y: p.y + held.dy }));
+      place(held.item);
+      touches.set(e.pointerId, p);
+      return;
+    }
+    if (touches.size === 1) {
+      touches.set(e.pointerId, p);
+      move({ ...cam, x: cam.x - (p.x - was.x) * cam.k, y: cam.y - (p.y - was.y) * cam.k });
+      return;
+    }
+    const other = [...touches].find(([id]) => id !== e.pointerId)[1];
+    const gap = (a, b) => Math.max(20, Math.hypot(a.x - b.x, a.y - b.y));
+    const before = { x: (was.x + other.x) / 2, y: (was.y + other.y) / 2 }, after = { x: (p.x + other.x) / 2, y: (p.y + other.y) / 2 };
+    touches.set(e.pointerId, p);
+    const c = zoomed(gap(was, other) / gap(p, other), before);
+    move({ ...c, x: c.x - (after.x - before.x) * c.k, y: c.y - (after.y - before.y) * c.k });
+  });
+  const release = (e) => {
+    if (!touches.delete(e.pointerId)) return;
+    if (held && dragged) {
+      const { index, item } = held;
+      if (e.type === 'pointerup') onMove(index, placeAt(toScreen(item)));
+      else onMove(index, null);
+    }
+    held = null;
+    if (!touches.size) svg.classList.remove('dragging');
+  };
+  svg.addEventListener('pointerup', release);
+  svg.addEventListener('pointercancel', release);
+
+  svg.addEventListener('click', (e) => {
+    if (dragged || personAt(local(e)) >= 0) return;
+    if (current && !scene) skip();
+    onPick(placeAt(local(e)));
+  });
+  svg.addEventListener('contextmenu', (e) => {
+    const hit = personAt(local(e));
     if (hit < 0) return;
     e.preventDefault();
     onUnpin(hit);
@@ -416,14 +568,10 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   function refresh(sized) {
     skip();
     if (sized || ratio !== dpr()) resize();
-    const c = fit(focus);
+    const c = manual ? limit(cam) : fit(focus);
     paint(ground, c);
     look(c);
-    if (scene?.settled) {
-      wipe();
-      grow(scene.friends)(Infinity);
-      spread.canvas.classList.add('settled');
-    }
+    if (scene?.settled) repaintSpread();
   }
   resize();
   cam = fit(HOME);
@@ -445,14 +593,20 @@ export function createMap(wrap, { onPick, onUnpin, insets }) {
   document.fonts?.ready.then(() => { if (!current) refresh(false); });
 
   return {
-    showPeople, play, skip, switchStation,
+    showPeople, play, skip, switchStation, zoomBy, resetView,
     setRoads(net) {
-      roads = ROADS.map(() => new Path2D());
+      const cells = new Map();
       net.lines.forEach((l, e) => {
-        const p = roads[net.kind[e]];
-        p.moveTo(l[0], l[1]);
-        for (let i = 2; i < l.length; i += 2) p.lineTo(l[i], l[i + 1]);
+        const kind = net.kind[e], id = `${kind} ${Math.floor(l[0] / CELL)} ${Math.floor(l[1] / CELL)}`;
+        let c = cells.get(id);
+        if (!c) cells.set(id, c = { kind, path: new Path2D(), x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+        for (let i = 0; i < l.length; i += 2) {
+          if (i) c.path.lineTo(l[i], l[i + 1]); else c.path.moveTo(l[0], l[1]);
+          c.x0 = Math.min(c.x0, l[i]); c.x1 = Math.max(c.x1, l[i]);
+          c.y0 = Math.min(c.y0, l[i + 1]); c.y1 = Math.max(c.y1, l[i + 1]);
+        }
       });
+      roads = [...cells.values()];
       refresh(false);
     },
   };

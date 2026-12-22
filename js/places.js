@@ -1,6 +1,6 @@
 // Turning what someone types into a location: MRT stations from local data, everything else from Photon.
-import { STATIONS } from './data.js';
-import { BOUNDS, inSingapore } from './geo.js';
+import { STATIONS } from './network.js';
+import { BOUNDS, distanceKm, inSingapore } from './geo.js';
 
 export function matchStations(query, limit = 3) {
   const q = query.toLowerCase().replace(/\s*\b(mrt|station)\b/g, '').trim();
@@ -35,6 +35,20 @@ export async function searchPlaces(query, signal) {
     seen.add(label + p.district);
     return [{ label, detail, lat, lng }];
   }).slice(0, 5);
+}
+
+export async function addressAt({ lat, lng }) {
+  const params = new URLSearchParams({ lat: lat.toFixed(6), lon: lng.toFixed(6), lang: 'en', limit: '8' });
+  const res = await fetch(`https://photon.komoot.io/reverse?${params}`);
+  if (!res.ok) return null;
+  // Results come nearest first. A full address close by says more than a street or postal code alone.
+  const found = (await res.json()).features.filter((f) => f.properties.countrycode === 'SG').map((f) => ({
+    ...f.properties, away: distanceKm({ lat, lng }, { lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }),
+  }));
+  const exact = found.find((p) => p.housenumber && p.street && p.away < 0.08);
+  if (exact) return `${exact.housenumber} ${exact.street}`;
+  const rough = found.find((p) => p.street || p.name);
+  return rough ? `Near ${rough.street || rough.name}` : null;
 }
 
 export const locateMe = () => new Promise((resolve, reject) => {

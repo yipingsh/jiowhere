@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { distanceKm, inSingapore, project, unproject } from '../js/geo.js';
 import { LINES, STATIONS } from '../js/data.js';
+import { networkOn } from '../js/network.js';
 import { matchStations } from '../js/places.js';
 
 const at = (name) => STATIONS.find((s) => s.name === name);
@@ -45,4 +46,33 @@ test('stations match by name start, word start and code', () => {
   assert.equal(matchStations('ns17')[0].name, 'Bishan');
   assert.equal(matchStations('Bishan MRT')[0].name, 'Bishan');
   assert.deepEqual(matchStations('zzz'), []);
+});
+
+test('announced stations appear on their opening day in Singapore, not before', () => {
+  const names = (when) => networkOn(new Date(when)).stations.map((s) => s.name);
+  const before = names('2026-12-25T23:59+08:00'), after = networkOn(new Date('2026-12-26T00:00+08:00'));
+  assert.equal(before.length, 184);
+  assert.ok(!before.includes('Xilin'));
+  assert.equal(after.stations.length, 187);
+  assert.deepEqual(after.stations.find((s) => s.name === 'Sungei Bedok').codes.map((c) => c.code), ['TE31', 'DT37']);
+});
+
+test('stations that are built or planned but closed are left out', () => {
+  const { stations } = networkOn(new Date('2027-01-01'));
+  for (const name of ['Mount Pleasant', 'Marina South', 'Bukit Brown', 'Sungei Kadut', "Founders' Memorial", 'Tengah']) {
+    assert.ok(!stations.some((s) => s.name === name), name);
+  }
+});
+
+test('lines stop at their last open station', () => {
+  for (const { lines, stations } of ['2026-12-22', '2026-12-27'].map((d) => networkOn(new Date(d)))) {
+    for (const [key, { d }] of Object.entries(lines)) {
+      const stops = stations.filter((s) => s.codes.some((c) => c.line === key)).map((s) => project(s.lat, s.lng));
+      const ends = d.split('M').filter(Boolean).flatMap((w) => { const p = w.split('L').map((q) => q.trim().split(' ').map(Number)); return [p[0], p.at(-1)]; });
+      const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.15;
+      for (const e of ends.filter((p) => ends.filter((q) => near(p, q)).length === 1)) {
+        assert.ok(stops.some((s) => Math.hypot(s.x - e[0], s.y - e[1]) < 1.5), `${key} runs past its last station at ${e}`);
+      }
+    }
+  }
 });

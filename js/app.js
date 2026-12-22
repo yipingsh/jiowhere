@@ -1,7 +1,7 @@
-import { LINES } from './data.js';
+import { LINES } from './network.js';
 import { inSingapore } from './geo.js';
 import { createMap } from './map.js';
-import { locateMe, matchStations, searchPlaces } from './places.js';
+import { addressAt, locateMe, matchStations, searchPlaces } from './places.js';
 import { loadPlanner } from './planner.js';
 
 const $ = (id) => document.getElementById(id);
@@ -58,8 +58,14 @@ const map = createMap($('map-wrap'), {
   insets: () => (innerWidth > 800 ? { left: $('panel').offsetLeft + $('panel').offsetWidth, bottom: 0 } : { left: 0, bottom: 32 }),
   onPick(place) {
     const f = target();
-    if (f && !result) setPlace(f, place);
+    if (f && !result) { setPlace(f, place); nameSpot(f); }
   },
+  onMove(index, place) {
+    const f = placed()[index];
+    setPlace(f, place ?? f.place);
+    nameSpot(f);
+  },
+  onDetail: (close) => { $('streets').hidden = !close; },
   onUnpin(index) {
     const f = placed()[index];
     f.place = null;
@@ -189,17 +195,28 @@ function buildRow(f) {
   return { li, token, name, where, note, remove, say, dock };
 }
 
+// Say which address a hand-placed pin landed on, so it can be checked at a glance.
+async function nameSpot(f) {
+  const { place } = f;
+  if (!place.pinned) return;
+  const label = await addressAt(place).catch(() => null);
+  if (!label || f.place !== place) return;
+  place.label = label;
+  rows.get(f).where.value = label;
+  save();
+}
+
 function setPlace(f, place) {
   f.place = place;
   const row = rows.get(f);
   row.where.value = place.label;
   row.say('');
   armed = null;
-  changed(false);
+  changed(false, place);
 }
 
 // Any edit to who or where makes the current answer stale.
-function changed(rebuild = true) {
+function changed(rebuild = true, added = null) {
   save();
   result = null;
   busy = false;
@@ -210,7 +227,7 @@ function changed(rebuild = true) {
     $('friends').replaceChildren(...friends.map((f) => rows.get(f).li));
   }
   refresh();
-  map.showPeople(forMap());
+  map.showPeople(forMap(), added);
 }
 
 function refresh() {
@@ -230,8 +247,8 @@ function refresh() {
   find.textContent = busy ? 'Skip animation'
     : failed ? 'Couldn’t load the map. Please refresh'
     : ready && !planner ? 'Loading map…' : 'Find meeting point';
-  const unpin = matchMedia('(hover: hover)').matches && placed().length ? ' Right-click a pin to remove it.' : '';
-  $('hint').textContent = busy ? '' : (next ? `You can also click the map to place ${nameOf(next)}.`
+  const unpin = matchMedia('(hover: hover)').matches && placed().length ? ' Drag a pin to adjust it, or right-click to remove it.' : '';
+  $('hint').textContent = busy ? '' : (next ? `Or zoom in and click the map to place ${nameOf(next)}.`
     : ready ? '' : 'Add at least one more pal.') + unpin;
   document.body.classList.toggle('placing', !!next && !result);
   drawAnswer();
@@ -301,6 +318,9 @@ function play(done) {
 
 $('find').addEventListener('click', () => (busy ? map.skip() : find()));
 $('replay').addEventListener('click', () => play());
+$('zoom-in').addEventListener('click', () => map.zoomBy(0.45));
+$('zoom-out').addEventListener('click', () => map.zoomBy(1 / 0.45));
+$('zoom-fit').addEventListener('click', () => map.resetView());
 $('edit').addEventListener('click', () => changed(false));
 document.addEventListener('scroll', () => rows.forEach((r) => r.dock()), { capture: true, passive: true });
 addEventListener('resize', () => rows.forEach((r) => r.dock()));
