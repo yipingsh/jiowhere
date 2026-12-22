@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>jiowhere: find the MRT in the middle</title>
+  <meta name="description" content="Add where your friends are in Singapore and get the MRT station nearest the middle.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%2314202b'/><circle cx='16' cy='16' r='7' fill='%23ffd21f'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;800&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <section class="panel" aria-label="Friends">
+      <header>
+        <h1>jiowhere</h1>
+        <p>Find the MRT station in the middle of everyone.</p>
+      </header>
+      <ul id="friends"></ul>
+      <button type="button" id="add">Add a friend</button>
+      <div class="go"><button type="button" id="find" disabled>Find our station</button></div>
+      <footer>Addresses you type are looked up with <a href="https://photon.komoot.io">Photon</a>. Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</footer>
+    </section>
+    <section class="stage" id="stage" aria-label="Map">
+      <div class="map-wrap" id="map-wrap">
+        <canvas class="ground"></canvas>
+        <canvas class="spread"></canvas>
+        <svg id="map" role="img" aria-label="Map of Singapore with roads, water, MRT lines and each friend’s starting point"></svg>
+        <p id="hint"></p>
+      </div>
+      <div aria-live="polite">
+        <div id="sign" hidden>
+          <div class="headline">
+            <p>Meet at</p>
+            <h2 id="station" tabindex="-1"></h2>
+            <div id="codes"></div>
+            <p id="why"></p>
+          </div>
+          <div class="actions">
+            <button type="button" id="copy">Copy message</button>
+            <button type="button" id="replay">Replay</button>
+          </div>
+          <div class="nearby"><span>Also close</span><div id="others"></div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

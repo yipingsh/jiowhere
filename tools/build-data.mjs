@@ -1,0 +1,155 @@
+// Turns raw Overpass responses into js/data.js (stations, lines, coast, water).
+// Usage: node tools/build-data.mjs rail.json coast.json water.json
+// The queries that produce those files are in the README.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { inSingapore, project } from '../js/geo.js';
+
+const [railPath, coastPath, waterPath] = process.argv.slice(2);
+const load = (p) => JSON.parse(readFileSync(p, 'utf8')).elements;
+const rail = load(railPath);
+const nodes = new Map(rail.filter((e) => e.type === 'node').map((e) => [e.id, e]));
+const ways = new Map(rail.filter((e) => e.type === 'way').map((e) => [e.id, e]));
+const rels = new Map(rail.filter((e) => e.type === 'relation').map((e) => [e.id, e]));
+
+// One OSM route per branch. `reverse` puts stops in station-code order;
+// `skip` lists code numbers reserved for stations that are not open.
+const ROUTES = [
+  { rel: 2312796, prefix: 'EW', line: 'EWL', name: 'East-West Line', color: '#009645' },
+  { rel: 7981691, prefix: 'CG', line: 'EWL', reverse: true, start: 0, drop: ['Tanah Merah'] },
+  { rel: 2312797, prefix: 'NS', line: 'NSL', name: 'North-South Line', color: '#dc241f', skip: [6] },
+  { rel: 2293545, prefix: 'NE', line: 'NEL', name: 'North East Line', color: '#9016b2', skip: [2] },
+  { rel: 7981667, prefix: 'CC', line: 'CCL', name: 'Circle Line', color: '#fa9e0d', reverse: true, skip: [18] },
+  { rel: 7981668, prefix: 'CC', line: 'CCL', codes: { 'Marina Bay': 33, Bayfront: 34 } },
+  { rel: 2313458, prefix: 'DT', line: 'DTL', name: 'Downtown Line', color: '#0354a6' },
+  { rel: 9627856, prefix: 'TE', line: 'TEL', name: 'Thomson-East Coast Line', color: '#9d5b25', reverse: true, skip: [10, 21] },
+];
+
+const lines = {};
+const stations = new Map();
+const round = (n, d = 1) => +n.toFixed(d);
+
+function simplify(pts, tol) {
+  if (pts.length < 3) return pts;
+  const [a, b] = [pts[0], pts.at(-1)];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  let max = 0, idx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i];
+    const d = len < 1e-9
+      ? Math.hypot(p[0] - a[0], p[1] - a[1])
+      : Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / len;
+    if (d > max) { max = d; idx = i; }
+  }
+  if (max <= tol) return [a, b];
+  return [...simplify(pts.slice(0, idx + 1), tol).slice(0, -1), ...simplify(pts.slice(idx), tol)];
+}
+const xy = (n) => { const p = project(n.lat, n.lon); return [p.x, p.y]; };
+const path = (pts) => 'M' + pts.map((p) => p.map((v) => round(v)).join(' ')).join('L');
+
+for (const r of ROUTES) {
+  const rel = rels.get(r.rel);
+  const line = (lines[r.line] ??= { name: r.name, color: r.color, d: '' });
+  let stops = rel.members.filter((m) => /stop/.test(m.role)).map((m) => nodes.get(m.ref));
+  if (r.reverse) stops = stops.reverse();
+  let n = 0;
+  for (const s of stops) {
+    const name = s.tags['name:en'] || s.tags.name;
+    if (r.drop?.includes(name)) continue;
+    if (r.codes && !r.codes[name]) continue;
+    do n++; while (r.skip?.includes(n));
+    const st = stations.get(name) ?? { name, codes: [], pts: [] };
+    st.codes.push({ code: r.prefix + (r.codes?.[name] ?? n), line: r.line });
+    st.pts.push([s.lat, s.lon]);
+    stations.set(name, st);
+  }
+  for (const m of rel.members) {
+    if (m.type !== 'way' || /platform/.test(m.role)) continue;
+    const w = ways.get(m.ref);
+    if (w?.tags?.railway && w.tags.railway !== 'platform') {
+      line.d += path(simplify(w.nodes.map((id) => xy(nodes.get(id))), 0.15));
+    }
+  }
+}
+
+const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+const outStations = [...stations.values()].map(({ name, codes, pts }) => ({
+  name, codes, lat: round(mean(pts.map((p) => p[0])), 5), lng: round(mean(pts.map((p) => p[1])), 5),
+}));
+
+// Stitch coastline ways into closed island rings; the Johor mainland never closes, so it drops out.
+const same = (a, b) => a.lat === b.lat && a.lon === b.lon;
+function stitch(geometries, mayReverse) {
+  const open = geometries.map((g) => [...g]), closed = [];
+  while (open.length) {
+    const ring = open.pop();
+    while (!same(ring[0], ring.at(-1))) {
+      const end = ring.at(-1);
+      const i = open.findIndex((g) => same(g[0], end) || (mayReverse && same(g.at(-1), end)));
+      if (i < 0) break;
+      const [g] = open.splice(i, 1);
+      ring.push(...(same(g[0], end) ? g : g.reverse()).slice(1));
+    }
+    if (ring.length > 3 && same(ring[0], ring.at(-1))) closed.push(ring.map(xy));
+  }
+  return closed;
+}
+const rings = stitch(load(coastPath).map((w) => w.geometry), false);
+const area = (r) => Math.abs(r.reduce((s, p, i) => {
+  const q = r[(i + 1) % r.length];
+  return s + p[0] * q[1] - q[0] * p[1];
+}, 0) / 2);
+const land = rings.filter((r) => area(r) > 6).sort((a, b) => area(b) - area(a))
+  .map((r) => path(simplify(r, 0.3)) + 'Z').join('');
+
+// Inland water: polygons (reservoirs, wide rivers) plus centre lines for narrow rivers and canals.
+const inBounds = (g) => g.every((p) => inSingapore({ lat: p.lat, lng: p.lon }));
+let water = '', rivers = '';
+const reservoirs = new Map();
+for (const e of load(waterPath)) {
+  if (e.tags.waterway) {
+    if (inBounds(e.geometry) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
+    continue;
+  }
+  const shapes = e.type === 'way' ? stitch([e.geometry], false)
+    : stitch(e.members.filter((m) => m.type === 'way' && m.geometry).map((m) => m.geometry), true);
+  const big = shapes.filter((r) => area(r) > 1.2);
+  water += big.map((r) => path(simplify(r, 0.12)) + 'Z').join('');
+  const largest = big.sort((a, b) => area(b) - area(a))[0];
+  if (largest && /Reservoir$/.test(e.tags.name ?? '') && area(largest) > 100) {
+    const old = reservoirs.get(e.tags.name);
+    if (!old || area(old) < area(largest)) reservoirs.set(e.tags.name, largest);
+  }
+}
+// Label each reservoir at the inside point furthest from its shore.
+function middleOf(ring) {
+  const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  let best = [0, 0, -1];
+  for (let i = 1; i < 30; i++) for (let j = 1; j < 30; j++) {
+    const x = x0 + ((x1 - x0) * i) / 30, y = y0 + ((y1 - y0) * j) / 30;
+    let inside = false, near = Infinity;
+    ring.forEach((p, n) => {
+      const q = ring[(n + 1) % ring.length];
+      if (p[1] > y !== q[1] > y && x < ((q[0] - p[0]) * (y - p[1])) / (q[1] - p[1]) + p[0]) inside = !inside;
+      near = Math.min(near, Math.hypot(p[0] - x, p[1] - y));
+    });
+    if (inside && near > best[2]) best = [x, y, near];
+  }
+  return best;
+}
+const labels = [...reservoirs].map(([name, ring]) => {
+  const [x, y] = middleOf(ring);
+  return { name, x: round(x), y: round(y), size: Math.round(Math.sqrt(area(ring))) };
+});
+
+writeFileSync(new URL('../js/data.js', import.meta.url),
+  `// Generated by tools/build-data.mjs from OpenStreetMap data (ODbL). Do not edit by hand.\n` +
+  `export const LINES = ${JSON.stringify(lines)};\n` +
+  `export const STATIONS = ${JSON.stringify(outStations).replaceAll('},{"name"', '},\n{"name"')};\n` +
+  `export const LAND = ${JSON.stringify(land)};\n` +
+  `export const WATER = ${JSON.stringify(water)};\n` +
+  `export const RIVERS = ${JSON.stringify(rivers)};\n` +
+  `export const RESERVOIRS = ${JSON.stringify(labels)};\n`);
+console.log('reservoirs:', labels.map((l) => l.name).join(', '));
+console.log(`${outStations.length} stations, ${rings.length} islands, largest areas:`,
+  rings.map(area).sort((a, b) => b - a).slice(0, 5).map(Math.round));

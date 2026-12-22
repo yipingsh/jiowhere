@@ -1,0 +1,288 @@
+import { LINES } from './data.js';
+import { inSingapore } from './geo.js';
+import { createMap } from './map.js';
+import { locateMe, matchStations, searchPlaces } from './places.js';
+import { loadPlanner } from './planner.js';
+
+const $ = (id) => document.getElementById(id);
+const make = (tag, props = {}, ...children) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
+const km = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)} km`;
+const STORE = 'jiowhere-friends';
+const COLORS = ['#1f62c4', '#b3247a', '#007a72', '#b5481a', '#6a3fc0', '#3d7a1f', '#a12f3d', '#6f6300'];
+
+let nextId = 1;
+const newFriend = (data = {}) => ({ id: nextId++, name: '', place: null, ...data });
+let friends = load();
+let armed = null;   // whose location a map tap sets
+let result = null;  // a plan from planner.js, plus { chosen, shown }
+let planner = null; // ready once the road network has loaded
+let run = 0;        // ignores the end of an animation that was interrupted
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE))
+      .map(({ name, place }) => newFriend({ name: String(name), place: place && inSingapore(place) ? place : null }));
+    if (saved.length) return saved;
+  } catch { /* nothing saved yet, or storage is blocked */ }
+  return [newFriend(), newFriend()];
+}
+function save() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(friends.map(({ name, place }) => ({ name, place }))));
+  } catch { /* the app works without saving */ }
+}
+
+const nameOf = (f) => f.name.trim() || `Friend ${friends.indexOf(f) + 1}`;
+const initialsOf = (f) => (f.name.trim()
+  ? f.name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
+  : String(friends.indexOf(f) + 1));
+const colorOf = (f) => COLORS[friends.indexOf(f) % COLORS.length];
+const placed = () => friends.filter((f) => f.place);
+const forMap = () => placed().map((f) => ({ place: f.place, name: nameOf(f), initials: initialsOf(f), color: colorOf(f) }));
+
+const map = createMap($('map-wrap'), {
+  onPick(place) {
+    const f = target();
+    if (f && !result) setPlace(f, place);
+  },
+});
+const target = () => (armed && friends.includes(armed) && !armed.place ? armed : friends.find((f) => !f.place));
+
+/* ---------- friend rows ---------- */
+
+const rows = new Map();
+
+function buildRow(f) {
+  const token = make('span', { className: 'token', ariaHidden: 'true' });
+  const name = make('input', { className: 'name', value: f.name, maxLength: 24, autocomplete: 'off' });
+  const listId = `places-${f.id}`;
+  const where = make('input', { className: 'where', value: f.place?.label ?? '', placeholder: 'Address, postcode or MRT', autocomplete: 'off' });
+  where.setAttribute('role', 'combobox');
+  where.setAttribute('aria-expanded', 'false');
+  where.setAttribute('aria-controls', listId);
+  where.setAttribute('aria-autocomplete', 'list');
+  const list = make('ul', { className: 'options', id: listId, hidden: true });
+  list.setAttribute('role', 'listbox');
+  const note = make('p', { className: 'note' });
+  const remove = make('button', { type: 'button', className: 'remove', textContent: '×' });
+  const li = make('li', { className: 'friend' }, token, make('div', { className: 'fields' }, name, make('div', { className: 'combo' }, where, list), note), remove);
+
+  name.addEventListener('input', () => { f.name = name.value; save(); refresh(); if (!result) map.showPeople(forMap()); });
+  remove.addEventListener('click', () => {
+    const i = friends.indexOf(f);
+    friends.splice(i, 1);
+    if (!friends.length) friends.push(newFriend());
+    changed();
+    rows.get(friends[Math.min(i, friends.length - 1)]).name.focus();
+  });
+
+  let options = [], active = -1, timer, request;
+  const close = () => { list.hidden = true; active = -1; where.setAttribute('aria-expanded', 'false'); where.removeAttribute('aria-activedescendant'); };
+  const highlight = (i) => {
+    active = i;
+    [...list.children].forEach((o, n) => o.setAttribute('aria-selected', String(n === i)));
+    if (i >= 0) {
+      where.setAttribute('aria-activedescendant', `${listId}-${i}`);
+      list.children[i].scrollIntoView({ block: 'nearest' });
+    }
+  };
+  const show = (items) => {
+    options = items;
+    list.replaceChildren(...items.map((o, i) => {
+      const li = make('li', { id: `${listId}-${i}` }, make('span', { textContent: o.label }));
+      if (o.codes) li.append(pills(o.codes));
+      else if (o.detail) li.append(make('small', { textContent: o.detail }));
+      li.setAttribute('role', 'option');
+      li.addEventListener('pointerdown', (e) => e.preventDefault());
+      li.addEventListener('click', () => choose(o));
+      return li;
+    }));
+    list.hidden = !items.length;
+    where.setAttribute('aria-expanded', String(!!items.length));
+    highlight(where.value.trim() && items.length ? 0 : -1);
+  };
+  const say = (text) => { note.textContent = text; note.classList.toggle('problem', !!text); };
+  const cancel = () => { clearTimeout(timer); request?.abort(); };
+  const choose = async (o) => {
+    cancel();
+    close();
+    if (!o.locate) return setPlace(f, { label: o.label, lat: o.lat, lng: o.lng });
+    say('Finding you…');
+    try {
+      const here = await locateMe();
+      if (friends.includes(f)) setPlace(f, here);
+    } catch (e) { say(e.message); }
+  };
+  const HERE = { label: 'Use my current location', locate: true };
+
+  where.addEventListener('focus', () => { armed = f; refresh(); if (!where.value) show([HERE]); });
+  where.addEventListener('input', () => {
+    cancel();
+    say('');
+    if (f.place) { f.place = null; changed(false); }
+    const q = where.value.trim();
+    if (!q) return show([HERE]);
+    const local = matchStations(q).map((s) => ({ label: s.name, codes: s.codes, lat: s.lat, lng: s.lng }));
+    show(local);
+    if (q.length < 3) return;
+    timer = setTimeout(async () => {
+      request = new AbortController();
+      const { signal } = request;
+      try {
+        const found = await searchPlaces(q, signal);
+        if (signal.aborted) return;
+        const keep = active;
+        show([...local, ...found]);
+        if (keep > 0) highlight(keep);
+        if (!options.length) say('No match in Singapore. Try a street name or postal code.');
+      } catch (e) {
+        if (!signal.aborted) say('Address search isn’t responding. Station names and map taps still work.');
+      }
+    }, 300);
+  });
+  where.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') return close();
+    if (list.hidden) return;
+    const n = options.length;
+    if (e.key === 'ArrowDown') { e.preventDefault(); highlight((active + 1) % n); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); highlight((active - 1 + n) % n); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(options[active]); }
+  });
+  where.addEventListener('blur', () => {
+    cancel();
+    close();
+    if (where.value.trim() && !f.place && !note.textContent) say('Pick a match from the list to set this.');
+  });
+
+  return { li, token, name, where, note, remove, say };
+}
+
+function setPlace(f, place) {
+  f.place = place;
+  const row = rows.get(f);
+  row.where.value = place.label;
+  row.say('');
+  armed = null;
+  changed(false);
+}
+
+// Any edit to who or where makes the current answer stale.
+function changed(rebuild = true) {
+  save();
+  result = null;
+  run++;
+  if (rebuild) {
+    for (const f of rows.keys()) if (!friends.includes(f)) rows.delete(f);
+    for (const f of friends) if (!rows.has(f)) rows.set(f, buildRow(f));
+    $('friends').replaceChildren(...friends.map((f) => rows.get(f).li));
+  }
+  refresh();
+  map.showPeople(forMap());
+}
+
+function refresh() {
+  for (const f of friends) {
+    const r = rows.get(f), who = nameOf(f);
+    r.token.textContent = initialsOf(f);
+    r.li.classList.toggle('set', !!f.place);
+    r.li.style.setProperty('--mine', colorOf(f));
+    r.name.placeholder = `Friend ${friends.indexOf(f) + 1}`;
+    r.name.setAttribute('aria-label', `Name of friend ${friends.indexOf(f) + 1}`);
+    r.where.setAttribute('aria-label', `Where ${who} is starting from`);
+    r.remove.setAttribute('aria-label', `Remove ${who}`);
+    if (f.place) r.note.textContent = result?.shown ? `${km(result.chosen.from[placed().indexOf(f)])} by road to ${result.chosen.station.name}` : '';
+  }
+  const ready = placed().length >= 2;
+  $('find').disabled = !ready || !planner;
+  if (!planner && !$('find').dataset.failed) $('find').textContent = 'Loading roads…';
+  const next = target();
+  $('hint').textContent = result ? ''
+    : next && placed().length ? `Tap the map to place ${nameOf(next)}`
+    : next ? 'Type where each friend is, or tap the map to place them'
+    : ready ? '' : 'Add at least one more friend';
+  $('hint').hidden = !$('hint').textContent;
+  drawSign();
+}
+
+/* ---------- the answer ---------- */
+
+const pills = (codes) => make('span', { className: 'pills' }, ...codes.map(({ code, line }) => {
+  const p = make('span', { className: 'pill', textContent: code, title: LINES[line].name });
+  p.style.setProperty('--line', LINES[line].color);
+  if (line === 'CCL') p.classList.add('dark-text');
+  return p;
+}));
+
+function drawSign() {
+  const sign = $('sign');
+  sign.hidden = !result?.shown;
+  if (sign.hidden) return;
+  const { chosen, options } = result;
+  $('station').textContent = chosen.station.name;
+  $('codes').replaceChildren(pills(chosen.station.codes));
+  $('why').textContent = `${km(chosen.km)} from where ${placed().length === 2 ? 'both' : `all ${placed().length}`} paths meet`;
+  $('others').replaceChildren(...options.filter((o) => o !== chosen).map((o) => {
+    const b = make('button', { type: 'button' }, o.station.name, make('small', { textContent: km(o.km) }));
+    b.addEventListener('click', () => {
+      result.chosen = o;
+      map.switchStation(o.station, o.onward);
+      refresh();
+      $('station').focus();
+    });
+    return b;
+  }));
+}
+
+function find() {
+  const everyone = placed();
+  if (everyone.length < 2 || !planner) return;
+  const plan = planner(everyone.map((f) => f.place));
+  result = { ...plan, chosen: plan.options[0], shown: false };
+  const mine = ++run;
+  refresh();
+  $('stage').scrollIntoView({ block: 'start' });
+  const { station, onward } = result.chosen;
+  map.play({
+    friends: forMap().map((f, i) => ({ ...f, ...plan.paths[i] })),
+    reach: plan.reach, spot: plan.spot, station, onward,
+  }, () => {
+    if (mine !== run) return;
+    result.shown = true;
+    refresh();
+  });
+}
+
+$('find').addEventListener('click', find);
+$('replay').addEventListener('click', find);
+$('add').addEventListener('click', () => {
+  const f = newFriend();
+  friends.push(f);
+  changed();
+  rows.get(f).name.focus();
+  rows.get(f).li.scrollIntoView({ block: 'nearest' });
+});
+$('copy').addEventListener('click', async () => {
+  const s = result.chosen.station;
+  const text = `Let’s meet at ${s.name} MRT (${s.codes.map((c) => c.code).join(' / ')})`;
+  try {
+    await navigator.clipboard.writeText(text);
+    $('copy').textContent = 'Copied';
+  } catch { $('copy').textContent = 'Couldn’t copy'; }
+  setTimeout(() => { $('copy').textContent = 'Copy message'; }, 1800);
+});
+
+changed();
+
+loadPlanner().then(({ net, plan }) => {
+  planner = plan;
+  map.setRoads(net);
+  $('find').textContent = 'Find our station';
+  refresh();
+}).catch(() => {
+  $('find').dataset.failed = 'yes';
+  $('find').textContent = 'Couldn’t load roads. Refresh to retry';
+});
