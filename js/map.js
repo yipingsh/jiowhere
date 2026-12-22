@@ -55,6 +55,7 @@ export function createMap(wrap, { onPick, insets }) {
 
   const size = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
   const dpr = () => Math.min(2, devicePixelRatio || 1);
+  let ratio = dpr();   // the pixel scaling the canvases are currently sized for
   const alike = (a, b) => a && b && a.x === b.x && a.y === b.y && a.k === b.k;
 
   /* ---------- camera ---------- */
@@ -75,7 +76,7 @@ export function createMap(wrap, { onPick, insets }) {
   };
 
   function aim(ctx, c) {
-    const { w, h } = size(), r = dpr();
+    const { w, h } = size(), r = ratio;
     ctx.setTransform(r / c.k, 0, 0, r / c.k, r * (w / 2 - c.x / c.k), r * (h / 2 - c.y / c.k));
     ctx.lineCap = ctx.lineJoin = 'round';
   }
@@ -392,7 +393,7 @@ export function createMap(wrap, { onPick, insets }) {
   });
 
   function resize() {
-    const { w, h } = size(), r = dpr();
+    const { w, h } = size(), r = ratio = dpr();
     for (const { canvas } of [ground, spare, spread]) {
       canvas.width = Math.round(w * r);
       canvas.height = Math.round(h * r);
@@ -403,7 +404,7 @@ export function createMap(wrap, { onPick, insets }) {
   // Redraw everything where it stands, for a new window size, the road data or the web font arriving.
   function refresh(sized) {
     skip();
-    if (sized) resize();
+    if (sized || ratio !== dpr()) resize();
     const c = fit(focus);
     paint(ground, c);
     look(c);
@@ -424,6 +425,12 @@ export function createMap(wrap, { onPick, insets }) {
     last = now;
     refresh(true);
   }).observe(wrap);
+  // Pixel scaling can change without a resize, such as when the window moves to another monitor.
+  const watchScaling = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+    refresh(true);
+    watchScaling();
+  }, { once: true });
+  watchScaling();
   document.fonts?.ready.then(() => { if (!current) refresh(false); });
 
   return {
