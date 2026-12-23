@@ -1,6 +1,6 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import handler from '../api/places.js';
+import handler, { plain } from '../api/places.js';
 
 const real = globalThis.fetch;
 afterEach(() => { globalThis.fetch = real; delete process.env.ONEMAP_EMAIL; delete process.env.ONEMAP_PASSWORD; });
@@ -45,4 +45,10 @@ test('a pin gets its address, and trouble at OneMap is reported', async () => {
   globalThis.fetch = async () => reply(500, {});
   assert.equal((await call({ q: 'simei' })).status, 502);
   console.error = log;
+});
+
+test('block prefixes are dropped before searching', () => {
+  assert.equal(plain('Blk 123 Simei'), '123 Simei');
+  assert.equal(plain('block 230A simei street 4'), '230A simei street 4');
+  assert.equal(plain('Block Arcade'), 'Block Arcade');
 });

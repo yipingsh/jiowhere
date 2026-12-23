@@ -38,7 +38,7 @@ async function askOneMap(params, signal) {
 
 export async function searchPlaces(query, signal) {
   const official = await askOneMap({ q: query }, signal);
-  if (official) return official.filter(inSingapore);
+  if (official?.length) return official.filter(inSingapore);
   const params = new URLSearchParams({
     q: query, limit: '8', lang: 'en',
     bbox: [BOUNDS.west, BOUNDS.south, BOUNDS.east, BOUNDS.north].join(),

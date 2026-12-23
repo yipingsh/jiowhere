@@ -24,6 +24,8 @@ async function ask(path, params, again = true) {
   return res.json();
 }
 
+// OneMap lists "123 SIMEI STREET 1", so "blk 123 simei" would find nothing.
+export const plain = (q) => q.replace(/\b(blk|block)\b\.?\s*(?=\d)/gi, '').trim();
 const has = (s) => s && s !== 'NIL' && s !== 'null';
 const tidy = (s) => s.toLowerCase().replace(/(^|[\s(/@-])([a-z])/g, (_, a, b) => a + b.toUpperCase());
 
@@ -54,7 +56,7 @@ export default async function handler(req, res) {
   try {
     let out;
     if (typeof q === 'string' && q.trim() && q.length <= 100) {
-      out = fromSearch(await ask('/common/elastic/search', { searchVal: q.trim(), returnGeom: 'Y', getAddrDetails: 'Y', pageNum: 1 }));
+      out = fromSearch(await ask('/common/elastic/search', { searchVal: plain(q), returnGeom: 'Y', getAddrDetails: 'Y', pageNum: 1 }));
     } else if (Number(lat) > 1.1 && Number(lat) < 1.5 && Number(lng) > 103.5 && Number(lng) < 104.2) {
       out = fromReverse(await ask('/public/revgeocode', { location: `${Number(lat)},${Number(lng)}`, buffer: 50, addressType: 'All', otherFeatures: 'N' }));
     } else return res.status(400).json({ error: 'Give q, or lat and lng in Singapore' });
