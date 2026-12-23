@@ -124,9 +124,11 @@ function buildRow(f) {
   remove.addEventListener('click', () => {
     const i = friends.indexOf(f);
     friends.splice(i, 1);
-    if (!friends.length) friends.push(newFriend());
+    const last = !friends.length;
+    if (last) friends.push(newFriend());
     changed();
-    rows.get(friends[Math.min(i, friends.length - 1)]).remove.focus();
+    if (last) rows.get(friends[0]).where.focus({ preventScroll: true });
+    else rows.get(friends[Math.min(i, friends.length - 1)]).remove.focus();
   });
 
   let options = [], active = -1, timer, request;
@@ -182,7 +184,7 @@ function buildRow(f) {
   where.addEventListener('input', () => {
     cancel();
     say('');
-    if (f.place) { f.place = null; changed(false); }
+    if (f.place) { f.place = null; changed(false); } else refresh();
     const q = where.value.trim();
     if (!q) return show([HERE]);
     const local = matchStations(q).map((s) => ({ label: s.name, codes: s.codes, lat: s.lat, lng: s.lng }));
@@ -264,8 +266,10 @@ function refresh() {
     r.name.placeholder = `Pal ${friends.indexOf(f) + 1}`;
     r.name.setAttribute('aria-label', `Name of pal ${friends.indexOf(f) + 1}`);
     r.where.setAttribute('aria-label', `Where ${who} is starting from`);
-    r.remove.setAttribute('aria-label', `Remove ${who}`);
-    r.remove.hidden = friends.length === 1;
+    // The last pal cannot go, so the button clears them instead, once there is something to clear.
+    const last = friends.length === 1;
+    r.remove.setAttribute('aria-label', `${last ? 'Clear' : 'Remove'} ${who}`);
+    r.remove.hidden = last && !f.name && !f.place && !r.where.value;
   }
   const ready = placed().length >= 2, next = target(), find = $('find');
   find.disabled = !busy && (!ready || !planner);
