@@ -236,9 +236,11 @@ export function createMap(wrap, { onPick, onAdd, onMove, onUnpin, onDetail, inse
     ctx.strokeStyle = INK;
     ctx.lineWidth = (small ? 0.7 : 1) * k;
     ctx.beginPath();
-    // Sentosa's stops are so close together that they would hide their own line from further out.
-    for (const { x, y, big } of k < 0.4 ? [...SENTOSA.stops, ...stops] : stops) {
-      const r = clamp(big ? 0.62 : 0.42, (small ? 1.1 : 1.6) * (big ? 1.5 : 1) * k, (big ? 5 : 3.6) * k);
+    // Sentosa's stops are close together, so they are a little smaller. From further out, VivoCity (the
+    // first) is left out because it would sit on top of HarbourFront.
+    const sentosa = SENTOSA.stops.slice(k < 0.4 ? 0 : 1).map((s) => ({ ...s, scale: 0.75 }));
+    for (const { x, y, big, scale = 1 } of [...sentosa, ...stops]) {
+      const r = scale * clamp(big ? 0.62 : 0.42, (small ? 1.1 : 1.6) * (big ? 1.5 : 1) * k, (big ? 5 : 3.6) * k);
       ctx.moveTo(x + r, y);
       ctx.arc(x, y, r, 0, 7);
     }
