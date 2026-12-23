@@ -1,4 +1,5 @@
-// Turning what someone types into a location: MRT stations from local data, everything else from Photon.
+// Turning what someone types into a location: MRT stations from local data, everything else from OneMap
+// (through api/places.js), or from Photon when OneMap is not set up or not responding.
 import { STATIONS } from './network.js';
 import { BOUNDS, distanceKm, inSingapore } from './geo.js';
 
@@ -16,12 +17,33 @@ export function matchStations(query, limit = 3) {
     .sort((a, b) => a[0] - b[0]).slice(0, limit).map(([, s]) => s);
 }
 
+// Services sometimes hang rather than fail, so give up on them after a few seconds.
+const get = (url, signal) => {
+  const late = AbortSignal.timeout(6000);
+  return fetch(url, { signal: signal ? AbortSignal.any([signal, late]) : late });
+};
+let oneMap = true;
+// Undefined means OneMap had no answer to give, so try elsewhere.
+async function askOneMap(params, signal) {
+  if (!oneMap) return undefined;
+  try {
+    const res = await get(`/api/places?${new URLSearchParams(params)}`, signal);
+    if (res.status === 501 || res.status === 404) oneMap = false;
+    return res.ok ? await res.json() : undefined;
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return undefined;
+  }
+}
+
 export async function searchPlaces(query, signal) {
+  const official = await askOneMap({ q: query }, signal);
+  if (official) return official.filter(inSingapore);
   const params = new URLSearchParams({
     q: query, limit: '8', lang: 'en',
     bbox: [BOUNDS.west, BOUNDS.south, BOUNDS.east, BOUNDS.north].join(),
   });
-  const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal });
+  const res = await get(`https://photon.komoot.io/api/?${params}`, signal);
   if (!res.ok) throw new Error(`Search failed: ${res.status}`);
   const seen = new Set();
   return (await res.json()).features.flatMap((f) => {
@@ -38,8 +60,10 @@ export async function searchPlaces(query, signal) {
 }
 
 export async function addressAt({ lat, lng }) {
+  const official = await askOneMap({ lat: lat.toFixed(6), lng: lng.toFixed(6) });
+  if (official) return official.label;
   const params = new URLSearchParams({ lat: lat.toFixed(6), lon: lng.toFixed(6), lang: 'en', limit: '8' });
-  const res = await fetch(`https://photon.komoot.io/reverse?${params}`);
+  const res = await get(`https://photon.komoot.io/reverse?${params}`);
   if (!res.ok) return null;
   // Results come nearest first. A full address close by says more than a street or postal code alone.
   const found = (await res.json()).features.filter((f) => f.properties.countrycode === 'SG').map((f) => ({

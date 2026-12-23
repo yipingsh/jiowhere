@@ -22,7 +22,7 @@ Roads are treated as two-way. Travel time, traffic and train routes are not cons
 
 - **Roads, water, stations, lines, coastline:** OpenStreetMap (ODbL), baked into `js/roads.bin` and `js/data.js`. Unopened stations are left out. Stations with an announced opening day are listed under `SOON` in the build script and appear by themselves on that day (`js/network.js`).
 - **Street detail when zoomed in:** [OneMap](https://www.onemap.gov.sg) tiles, loaded from the Singapore Land Authority only at close zoom. Its credit must stay visible while they show.
-- **Address search:** [Photon](https://photon.komoot.io), called from the browser with what the user types. It is a free public service with fair-use limits, so host your own or switch provider before heavy use.
+- **Address search:** [OneMap](https://www.onemap.gov.sg/apidocs/), through `api/places.js`. OneMap needs a free account: set `ONEMAP_EMAIL` and `ONEMAP_PASSWORD` as environment variables in Vercel, then redeploy. To use it locally, put the same two in a `.env.local` file, which git ignores. Until then, and whenever OneMap is down, the site uses [Photon](https://photon.komoot.io).
 - Friends are saved only in the browser's local storage.
 
 To refresh the map, save these [Overpass](https://overpass-turbo.eu) queries as JSON, then run the two build scripts. After a new station opens, also check the `ROUTES` table in `tools/build-data.mjs` for route ids and skipped station codes.

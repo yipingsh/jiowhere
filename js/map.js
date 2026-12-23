@@ -1,9 +1,11 @@
-// The map. Terrain is drawn to canvases once per camera position and moved with CSS transforms, so
-// zooming never redraws the road network. Pins and highlighted routes sit on top in SVG.
+// The map, from the bottom up: land, water and roads (a Picture, redrawn only once the camera settles);
+// train lines, stations and street tiles (cheap, so redrawn every frame); the coloured spread; and pins
+// and routes in SVG.
 import { LAND, RESERVOIRS, RIVERS, WATER } from './data.js';
 import { LINES, STATIONS } from './network.js';
 import { VIEW, project, unproject } from './geo.js';
-import { tilesFor } from './tiles.js';
+import { createPicture } from './picture.js';
+import { createTiles } from './tiles.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const el = (tag, attrs = {}, parent) => {
@@ -39,20 +41,29 @@ const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   const svg = wrap.querySelector('svg');
   const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
-  let [ground, spare] = [...wrap.querySelectorAll('.ground')].map(layer);
-  const spread = layer(wrap.querySelector('.spread'));
+  const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread'));
+  const ground = createPicture(wrap.querySelector('.ground'), { background: SEA, steps: groundSteps, detail: 2600 });
+  const trail = createPicture(wrap.querySelector('.trail'), { steps: trailSteps, detail: 1600 });
+  const tiles = createTiles(() => { dirty = true; wake(); });
 
   const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
   const rail = Object.values(LINES).map(({ d, color, light }) => ({ path: new Path2D(d), color, light }));
   const stops = STATIONS.map((s) => ({ ...at(s), station: s, big: s.codes.length > 1 }));
-  let roads = null;
+  let roads = [];
 
   const routes = el('g', { class: 'routes' }, svg);
   const overlay = el('g', {}, svg);
 
   let cam = null;      // { x, y, k }: centre in map units, and map units per CSS pixel
   let focus = HOME;
-  let dim = false;     // whether rail lines are faded behind the spreading lines
+  let dim = 0;         // how far rail lines are faded behind the spreading lines, 0 to 1
+  let streets = 0;     // how far street tiles are faded in, 0 to 1
+  let detailed = null;
+  let glide = null;    // a zoom in progress: { k, p, q } keeps map point q under screen point p
+  let flying = false;
+  let movedAt = -1e9;  // when the camera last moved by hand
+  let turnedAt = -1e9; // when the wheel last turned
+  let dirty = false, ticking = 0, ticked = 0;
   let frame = 0;
   let current = null;  // the running animation, so it can be finished early
   let fast = false;
@@ -62,7 +73,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
   const size = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
   // Match the screen's real pixels, within a sane total for very large windows.
-  const dpr = () => { const { w, h } = size(); return Math.min(devicePixelRatio || 1, Math.sqrt(1.2e7 / (w * h))); };
+  const dpr = () => { const { w, h } = size(); return Math.min(devicePixelRatio || 1, Math.sqrt(9e6 / (w * h))); };
   let ratio = dpr();   // the pixel scaling the canvases are currently sized for
   const alike = (a, b) => a && b && a.x === b.x && a.y === b.y && a.k === b.k;
 
@@ -96,15 +107,45 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
       : `translate(${w / 2 + (c.x - cam.x) / cam.k - (w / 2) * s}px, ${h / 2 + (c.y - cam.y) / cam.k - (h / 2) * s}px) scale(${s})`;
   }
 
+  const viewOf = ({ x, y, k }) => { const { w, h } = size(); return { x0: x - (w * k) / 2, x1: x + (w * k) / 2, y0: y - (h * k) / 2, y1: y + (h * k) / 2 }; };
+
+  // Move the camera and show it at once.
   function look(c) {
     cam = c;
+    render(performance.now());
+  }
+  function render(now) {
+    dirty = false;
     const { w, h } = size();
-    shift(ground);
-    shift(spare);
-    if (scene?.settled) shift(spread);
-    routes.setAttribute('transform', `translate(${w / 2 - c.x / c.k} ${h / 2 - c.y / c.k}) scale(${1 / c.k})`);
-    routes.style.setProperty('--k', c.k);
+    ground.show(cam);
+    if (trail.ready) trail.show(cam); else if (scene?.settled) shift(spread);
+    if (drawLive(now)) { dirty = true; wake(); }
+    routes.setAttribute('transform', `translate(${w / 2 - cam.x / cam.k} ${h / 2 - cam.y / cam.k}) scale(${1 / cam.k})`);
+    routes.style.setProperty('--k', cam.k);
     pins.forEach(place);
+  }
+
+  // One loop does everything that is spread over several frames, and stops when there is nothing left.
+  function wake() { ticking ||= requestAnimationFrame(tick); }
+  function tick(now) {
+    ticking = 0;
+    const dt = Math.min(50, now - ticked);
+    ticked = now;
+    if (glide) step(dt);
+    const wantsStreets = cam.k < STREETS * 1.2 && (!scene || manual);
+    if (streets !== +wantsStreets) { streets = clamp(streets + (wantsStreets ? dt : -dt) / 250); dirty = true; }
+    const moving = !!glide || flying || now - movedAt < 90, to = aimedAt();
+    // Heavy drawing waits until the camera rests. Until then the last pictures are stretched to fit.
+    if (!moving) {
+      ground.want(to);
+      if (scene?.done && trail.ready && !ground.busy) trail.want(to);
+    }
+    // Tiles are fetched for where a zoom is heading, once the wheel pauses.
+    if (wantsStreets && !flying && now - turnedAt > 70) tiles.want(viewOf(to), to.k, ratio);
+    const drawing = [ground.work(now), trail.work(now)].some(Boolean);
+    if (drawing || dirty) render(now);
+    if (trail.ready && spread.cam && scene?.done) wipe();
+    if (drawing || moving || now - turnedAt < 90 || (streets > 0 && streets < 1)) wake();
   }
   const place = (p) => {
     const { x, y } = toScreen(p);
@@ -113,50 +154,65 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
   /* ---------- terrain ---------- */
 
-  function paint(target, c) {
-    const { ctx, canvas } = target, { k } = c, { w, h } = size();
-    target.cam = c;
-    target.dim = dim;
-    const x0 = c.x - (w * k) / 2, x1 = c.x + (w * k) / 2, y0 = c.y - (h * k) / 2, y1 = c.y + (h * k) / 2;
-    const close = k < STREETS && (!dim || manual);
-    const a = unproject(x0, y0), b = unproject(x1, y1);
-    const tiles = close ? tilesFor({ west: a.lng, north: a.lat, east: b.lng, south: b.lat }, k, ratio, redrawSoon) : [];
-    const covered = close && tiles.every((t) => t.ready);
-    onDetail(close);
+  const near = (list, v) => list.filter((r) => r.x1 > v.x0 && r.x0 < v.x1 && r.y1 > v.y0 && r.y0 < v.y1);
+
+  function groundSteps(ctx, { k }, view) {
+    return [
+      () => {
+        ctx.fillStyle = GROUND;
+        ctx.fill(land);
+        ctx.fillStyle = ctx.strokeStyle = SEA;
+        ctx.fill(water, 'evenodd');
+        ctx.lineWidth = clamp(0.4, 0.8 * k, 4 * k);
+        ctx.stroke(rivers);
+      },
+      ...near(roads, view).map(({ kind, path }) => () => {
+        const { color, w, min, max } = ROADS[kind];
+        ctx.strokeStyle = color;
+        ctx.lineWidth = clamp(w, min * k, max * k);
+        ctx.stroke(path);
+      }),
+    ];
+  }
+  function trailSteps(ctx, { k }, view) {
+    return near(scene?.cells ?? [], view).map(({ kind, path }) => () => {
+      ctx.strokeStyle = kind;
+      ctx.lineWidth = clamp(0.5, 1.1 * k, 3 * k);
+      ctx.stroke(path);
+    });
+  }
+
+  // Group lines into squares, so that only those in view are drawn and the work can be split up.
+  function gather(add) {
+    const cells = new Map();
+    add((kind, line, trace) => {
+      const id = `${kind} ${Math.floor(line[0] / CELL)} ${Math.floor(line[1] / CELL)}`;
+      let c = cells.get(id);
+      if (!c) cells.set(id, c = { kind, path: new Path2D(), x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+      trace(c.path);
+      for (let i = 0; i < line.length; i += 2) {
+        c.x0 = Math.min(c.x0, line[i]); c.x1 = Math.max(c.x1, line[i]);
+        c.y0 = Math.min(c.y0, line[i + 1]); c.y1 = Math.max(c.y1, line[i + 1]);
+      }
+    });
+    return [...cells.values()];
+  }
+
+  // Train lines, stations and street tiles. Returns whether tiles are still fading in.
+  function drawLive(now) {
+    const { ctx, canvas } = live, { k } = cam, view = viewOf(cam);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = SEA;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    aim(ctx, c);
-    ctx.fillStyle = GROUND;
-    ctx.fill(land);
-    ctx.fillStyle = ctx.strokeStyle = SEA;
-    ctx.fill(water, 'evenodd');
-    ctx.lineWidth = clamp(0.4, 0.8 * k, 4 * k);
-    ctx.stroke(rivers);
-    if (roads && !covered) {
-      const near = roads.filter((r) => r.x1 > x0 && r.x0 < x1 && r.y1 > y0 && r.y0 < y1);
-      for (let i = ROADS.length - 1; i >= 0; i--) {
-        const { color, w: width, min, max } = ROADS[i];
-        ctx.strokeStyle = color;
-        ctx.lineWidth = clamp(width, min * k, max * k);
-        for (const r of near) if (r.kind === i) ctx.stroke(r.path);
-      }
-    }
-    // Place tiles on whole pixels so no seams show between them.
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const px = (x) => Math.round(((x - x0) / k) * ratio), py = (y) => Math.round(((y - y0) / k) * ratio);
-    for (const t of tiles) if (t.ready) ctx.drawImage(t.img, px(t.x0), py(t.y0), px(t.x1) - px(t.x0), py(t.y1) - py(t.y0));
-    if (covered) return; // the tiles carry their own rail lines, stations and names
-    aim(ctx, c);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    aim(ctx, cam);
     const small = size().w < 800;
-    ctx.globalAlpha = dim ? 0.3 : 1;
+    ctx.globalAlpha = mix(1, 0.3, dim);
     for (const { path, color, light } of rail) {
       ctx.lineWidth = (small ? 1.8 : 2.6) * (light ? 0.7 : 1) * k;
       ctx.strokeStyle = color;
       ctx.stroke(path);
     }
-    ctx.globalAlpha = dim ? 0.55 : 1;
+    ctx.globalAlpha = mix(1, 0.55, dim);
     ctx.fillStyle = '#fff';
     ctx.strokeStyle = INK;
     ctx.lineWidth = (small ? 0.7 : 1) * k;
@@ -168,15 +224,23 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     }
     ctx.fill();
     ctx.stroke();
-    ctx.globalAlpha = 1;
+    // Names are set in screen pixels, because browsers round very small type.
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.textAlign = 'center';
-    ctx.font = `500 ${11.5 * k}px Figtree, system-ui, sans-serif`;
+    ctx.font = '500 11.5px Figtree, system-ui, sans-serif';
     ctx.fillStyle = '#4c7585';
     for (const { name, x, y, size: across } of RESERVOIRS) {
-      if (across / k < 70) continue;
-      const words = name.split(' ');
-      words.forEach((word, i) => ctx.fillText(word, x, y + (i - (words.length - 1) / 2 + 0.33) * 13 * k));
+      ctx.globalAlpha = clamp((across / k - 60) / 20);
+      if (!ctx.globalAlpha) continue;
+      const s = toScreen({ x, y }), words = name.split(' ');
+      words.forEach((word, i) => ctx.fillText(word, s.x, s.y + (i - (words.length - 1) / 2 + 0.33) * 13));
     }
+    // Tiles fade in with zoom, so there is no moment where the map suddenly changes.
+    const alpha = streets * clamp((STREETS * 1.2 - k) / (STREETS * 0.2));
+    if (detailed !== alpha > 0) onDetail(detailed = alpha > 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    return alpha > 0 && tiles.draw(ctx, view, k, ratio, alpha, now);
   }
 
   function animate(ms, draw, done) {
@@ -207,27 +271,20 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     fast = false;
   }
 
-  // Draw the destination once, then slide and cross-fade between the two pictures.
+  // Travel to a view while its sharp picture is being drawn.
   function fly(to, faded, done) {
-    if (alike(cam, to) && alike(ground.cam, to) && ground.dim === faded) { look(to); done?.(); return; }
-    const from = cam, out = to.k > from.k;
-    dim = faded;
-    paint(spare, to);
-    spare.canvas.style.opacity = 0;
-    ground.canvas.style.zIndex = 0;
-    spare.canvas.style.zIndex = 1;
+    const from = cam, shade = dim, end = +faded;
+    glide = null;
+    if (alike(from, to) && shade === end) { look(to); done?.(); return; }
+    flying = true;
+    ground.want(to);
+    wake();
     animate(FLY, (t) => {
-      const e = ease(t / FLY);
-      const k = from.k * (to.k / from.k) ** e;
+      const e = ease(t / FLY), k = from.k * (to.k / from.k) ** e;
       const m = Math.abs(to.k - from.k) < 1e-6 ? e : (k - from.k) / (to.k - from.k);
-      spare.canvas.style.opacity = out ? clamp(e / 0.35) : clamp((e - 0.3) / 0.7);
+      dim = mix(shade, end, e);
       look(e === 1 ? to : { x: mix(from.x, to.x, m), y: mix(from.y, to.y, m), k });
-    }, () => {
-      [ground, spare] = [spare, ground];
-      spare.cam = null;
-      spare.canvas.style.opacity = 0;
-      done?.();
-    });
+    }, () => { flying = false; wake(); done?.(); });
   }
 
   /* ---------- pins ---------- */
@@ -261,12 +318,9 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
   function clear() {
     cancelAnimationFrame(frame);
-    // If a flight was interrupted, carry on from whichever picture is more complete.
-    if (current && spare.cam && Number(spare.canvas.style.opacity) > 0.5) [ground, spare] = [spare, ground];
-    ground.canvas.style.opacity = 1;
-    spare.canvas.style.opacity = 0;
-    spare.cam = null;
     current = null;
+    flying = false;
+    trail.clear();
     pins = [];
     scene = null;
     routes.replaceChildren();
@@ -279,6 +333,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     canvas.style.transform = '';
     canvas.classList.remove('settled');
+    spread.cam = null;
   }
 
   // Show the starting points only. Someone who has zoomed in stays there, unless the new pin is out of sight.
@@ -291,7 +346,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
       const p = toScreen(at(added)), { w, h } = size();
       if (p.x < insets().left || p.x > w || p.y < 0 || p.y > h - insets().bottom) manual = false;
     }
-    if (manual) { dim = false; redraw(); } else fly(fit(HOME), false);
+    if (manual) { dim = 0; look(cam); wake(); } else fly(fit(HOME), false);
   }
 
   /* ---------- spreading lines ---------- */
@@ -381,8 +436,16 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
         el('circle', { r: 6 }, mid.g);
         animate(PAUSE, (t) => { mid.s = easeOut(clamp(t / 250)); place(mid); }, next(() => {
           spread.canvas.classList.add('settled');
+          scene.cells = gather((put) => {
+            for (const f of friends) for (const b of f.branches) put(f.color, b.line, (path) => extend(path, b.line, 0, b.len));
+          });
           const lines = friends.map((f) => drawRoute(f.route, f.color, ''));
-          animate(TRACE, (t) => lines.forEach((l) => l.show(ease(t / TRACE))), next(() => arrive(station, onward, () => { mine.done = true; done(); })));
+          animate(TRACE, (t) => lines.forEach((l) => l.show(ease(t / TRACE))), next(() => arrive(station, onward, () => {
+            mine.done = true;
+            trail.open(cam);
+            wake();
+            done?.();
+          })));
         }));
       }));
     }));
@@ -436,9 +499,14 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     if (current) skip();
     return true;
   }
-  const limit = (c) => ({
-    x: clamp(c.x, 0, VIEW.w), y: clamp(c.y, 0, VIEW.h), k: clamp(c.k, CLOSEST, Math.max(fit(HOME).k, CLOSEST)),
-  });
+  // Keep the map in reach: the further out, the closer the view is held to the whole island.
+  function limit(c) {
+    const home = fit(HOME), k = clamp(c.k, CLOSEST, Math.max(home.k, CLOSEST)), slack = 60 + 1400 * (1 - k / home.k);
+    return {
+      x: clamp(c.x, Math.max(0, home.x - slack), Math.min(VIEW.w, home.x + slack)),
+      y: clamp(c.y, Math.max(0, home.y - slack), Math.min(VIEW.h, home.y + slack)), k,
+    };
+  }
   // Where the camera must be to zoom by a factor while the point under the pointer stays put.
   function zoomed(factor, p) {
     const { w, h } = size(), q = toMap(p);
@@ -447,50 +515,46 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   }
   function move(c) {
     manual = true;
-    look(limit(c));
-    redrawSoon();
+    glide = null;
+    cam = limit(c);
+    movedAt = performance.now();
+    dirty = true;
+    wake();
   }
 
-  // Redraw sharply at the current camera. While a gesture runs, this happens a few times a second.
-  let timer = 0;
-  function redrawSoon() {
-    timer ||= setTimeout(() => { timer = 0; redraw(); }, 110);
+  // Zoom smoothly by a factor around a point. Further turns of the wheel carry on from where this is heading.
+  function zoomTo(factor, p) {
+    manual = true;
+    const from = glide?.k ?? cam.k;
+    turnedAt = performance.now();
+    glide = { k: limit({ ...cam, k: from * factor }).k, p, q: toMap(p) };
+    if (calm.matches) { cam = aimedAt(); glide = null; dirty = true; }
+    wake();
   }
-  function redraw() {
-    if (current || (scene && !scene.done)) return;
-    paint(ground, cam);
-    look(cam);
-    if (scene) repaintSpread();
-  }
-  function repaintSpread() {
-    wipe();
-    grow(scene.friends)(Infinity);
-    spread.canvas.classList.add('settled');
+  const around = ({ p, q }, k) => { const { w, h } = size(); return limit({ x: q.x - (p.x - w / 2) * k, y: q.y - (p.y - h / 2) * k, k }); };
+  const aimedAt = () => (glide ? around(glide, glide.k) : cam);
+  function step(dt) {
+    const left = Math.log(glide.k / cam.k) * Math.exp(-dt / 75);
+    if (Math.abs(left) < 0.002) { cam = aimedAt(); glide = null; } else cam = around(glide, glide.k / Math.exp(left));
+    dirty = true;
   }
 
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (!ready()) return;
-    const step = e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? 0.012 : 0.003);
-    move(zoomed(Math.exp(clamp(step, -0.6, 0.6)), local(e)));
+    const turn = e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? 0.012 : 0.003);
+    zoomTo(Math.exp(clamp(turn, -0.6, 0.6)), local(e));
   }, { passive: false });
 
   function zoomBy(factor) {
     if (!ready()) return;
-    const { w, h } = size(), cover = insets(), from = cam;
-    const p = { x: (w + cover.left) / 2, y: (h - cover.bottom) / 2 };
-    const to = zoomed(factor, p);
-    manual = true;
-    animate(220, (t) => {
-      const e = easeOut(t / 220), k = from.k * (to.k / from.k) ** e;
-      const f = Math.abs(to.k - from.k) < 1e-9 ? e : (k - from.k) / (to.k - from.k);
-      look(e === 1 ? to : { x: mix(from.x, to.x, f), y: mix(from.y, to.y, f), k });
-    }, redraw);
+    const { w, h } = size(), cover = insets();
+    zoomTo(factor, { x: (w + cover.left) / 2, y: (h - cover.bottom) / 2 });
   }
   function resetView() {
     if (!ready()) return;
     manual = false;
-    fly(fit(focus), dim, () => { if (scene) repaintSpread(); });
+    fly(fit(focus), dim > 0);
   }
 
   const touches = new Map();
@@ -499,6 +563,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     if (e.button !== 0) return;
     const p = local(e);
     if (!touches.size) dragged = false;
+    if (glide) { glide = null; wake(); }
     touches.set(e.pointerId, p);
     svg.setPointerCapture(e.pointerId);
     const hit = scene || touches.size > 1 ? -1 : personAt(p);
@@ -557,25 +622,33 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
   function resize() {
     const { w, h } = size(), r = ratio = dpr();
-    for (const { canvas } of [ground, spare, spread]) {
+    for (const { canvas } of [live, spread]) {
       canvas.width = Math.round(w * r);
       canvas.height = Math.round(h * r);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
     }
+    ground.resize(w, h, r);
+    trail.resize(w, h, r);
   }
   // Redraw everything where it stands, for a new window size, the road data or the web font arriving.
   function refresh(sized) {
     skip();
     if (sized || ratio !== dpr()) resize();
-    const c = manual ? limit(cam) : fit(focus);
-    paint(ground, c);
-    look(c);
-    if (scene?.settled) repaintSpread();
+    glide = null;
+    cam = manual ? limit(cam) : fit(focus);
+    ground.now(cam);
+    if (scene?.done) {
+      trail.prime();
+      trail.now(cam);
+    }
+    look(cam);
+    wake();
   }
   resize();
   cam = fit(HOME);
-  paint(ground, cam);
+  ground.prime();
+  ground.now(cam);
   look(cam);
   let last = size();
   new ResizeObserver(() => {
@@ -595,18 +668,11 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   return {
     showPeople, play, skip, switchStation, zoomBy, resetView,
     setRoads(net) {
-      const cells = new Map();
-      net.lines.forEach((l, e) => {
-        const kind = net.kind[e], id = `${kind} ${Math.floor(l[0] / CELL)} ${Math.floor(l[1] / CELL)}`;
-        let c = cells.get(id);
-        if (!c) cells.set(id, c = { kind, path: new Path2D(), x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
-        for (let i = 0; i < l.length; i += 2) {
-          if (i) c.path.lineTo(l[i], l[i + 1]); else c.path.moveTo(l[0], l[1]);
-          c.x0 = Math.min(c.x0, l[i]); c.x1 = Math.max(c.x1, l[i]);
-          c.y0 = Math.min(c.y0, l[i + 1]); c.y1 = Math.max(c.y1, l[i + 1]);
-        }
-      });
-      roads = [...cells.values()];
+      roads = gather((put) => net.lines.forEach((l, e) => put(net.kind[e], l, (path) => {
+        path.moveTo(l[0], l[1]);
+        for (let i = 2; i < l.length; i += 2) path.lineTo(l[i], l[i + 1]);
+      }))).sort((a, b) => b.kind - a.kind); // big roads last, so they sit on top
+      ground.prime();
       refresh(false);
     },
   };

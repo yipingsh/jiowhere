@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>jiowhere: fair meeting points in Singapore</title>
+  <title>jiowhere</title>
   <meta name="description" content="Add where your pals are and get the MRT or LRT station where everyone’s routes meet.">
   <meta name="theme-color" content="#c4dbe4">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -25,8 +25,9 @@
 
   <main>
     <section class="map-wrap" id="map-wrap" aria-label="Map">
-      <canvas class="ground"></canvas>
-      <canvas class="ground"></canvas>
+      <div class="ground"></div>
+      <canvas class="live"></canvas>
+      <div class="trail"></div>
       <canvas class="spread"></canvas>
       <svg id="map" role="img" aria-label="Map of Singapore with roads, train lines and each pal’s starting point"></svg>
       <div class="zoom">
