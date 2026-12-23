@@ -24,7 +24,9 @@ main { position: relative; height: 100dvh; overflow: hidden; }
 
 /* Map */
 .map-wrap { position: absolute; inset: 0; overflow: hidden; background: var(--sea); }
-.map-wrap canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform, opacity; }
+/* Sized here as well as in map.js: if Safari first sees a canvas at its default size, it can keep showing it at
+   1x sharpness even after it is resized (WebKit's isUnscaledBitmapOnly). */
+.map-wrap canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: 0 0; will-change: transform, opacity; }
 .map-wrap .ground, .map-wrap .trail { position: absolute; inset: 0; isolation: isolate; }
 .map-wrap .trail { opacity: 0.24; }
 .map-wrap .spread { transition: opacity 0.5s; }
