@@ -157,7 +157,7 @@ for (const { line, from, ways, stops } of EXTENSIONS) {
 // The route towards Beach is enough, since the way back runs alongside.
 const express = load(sentosaPath).find((e) => e.type === 'relation' && e.tags.to === 'Beach').members;
 const sentosa = {
-  color: '#d9849b',
+  color: '#718571',
   d: express.filter((m) => m.type === 'way').map((m) => path(simplify(m.geometry.map(xy), 0.05))).join(''),
   stops: express.filter((m) => m.type === 'node').map((m) => { const [x, y] = xy(m); return { x: round(x), y: round(y) }; }),
 };
