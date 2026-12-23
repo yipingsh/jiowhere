@@ -40,7 +40,7 @@ const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   const svg = wrap.querySelector('svg');
   const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
-  const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread'));
+  const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread')), tips = layer(wrap.querySelector('.tips'));
   const ground = createPicture(wrap.querySelector('.ground'), { background: SEA, steps: groundSteps, detail: 2600 });
   const trail = createPicture(wrap.querySelector('.trail'), { steps: trailSteps, detail: 1600 });
   const tiles = createTiles(() => { dirty = true; wake(); });
@@ -83,14 +83,18 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   /* ---------- camera ---------- */
 
   // Centre the points in the part of the map that no panel covers.
-  function fit(points) {
+  function fit(points, right = 0) {
     const { w, h } = size(), cover = insets();
     const home = points === HOME;
     const pad = home ? 16 : Math.min(76, w * 0.13);
     const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-    const k = Math.max((x1 - x0) / (w - cover.left - pad * 2), (y1 - y0) / (h - cover.bottom - pad * 2), home ? 0 : 0.06);
-    return { x: (x0 + x1) / 2 - (cover.left / 2) * k, y: (y0 + y1) / 2 + (cover.bottom / 2) * k, k };
+    const k = Math.max((x1 - x0) / (w - cover.left - right - pad * 2), (y1 - y0) / (h - cover.bottom - pad * 2), home ? 0 : 0.06);
+    const c = { x: (x0 + x1) / 2 + ((right - cover.left) / 2) * k, y: (y0 + y1) / 2 + (cover.bottom / 2) * k, k };
+    // On phones the zoom buttons sit in the top right corner. Make room if a pin would end up behind them.
+    const { corner } = cover, PIN = { w: 18, h: 44 };
+    const hidden = corner && !home && !right && points.some((p) => w / 2 + (p.x - c.x) / k > w - corner.w - PIN.w && h / 2 + (p.y - c.y) / k < corner.h + PIN.h);
+    return hidden ? fit(points, corner.w) : c;
   }
   const toScreen = (p) => {
     const { w, h } = size();
@@ -177,10 +181,12 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
       }),
     ];
   }
+  // Finer on small screens, where the roads are packed closer together.
+  const spreadWidth = (k) => (size().w < 800 ? clamp(0.3, 0.9 * k, 3 * k) : clamp(0.5, 1.1 * k, 3 * k));
   function trailSteps(ctx, { k }, view) {
     return near(scene?.cells ?? [], view).map(({ kind, path }) => () => {
       ctx.strokeStyle = kind;
-      ctx.lineWidth = clamp(0.5, 1.1 * k, 3 * k);
+      ctx.lineWidth = spreadWidth(k);
       ctx.stroke(path);
     });
   }
@@ -278,7 +284,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   function fly(to, faded, done) {
     const from = cam, shade = dim, end = +faded;
     glide = null;
-    if (alike(from, to) && shade === end) { look(to); done?.(); return; }
+    if (alike(from, to) && shade === end) { look(to); wake(); done?.(); return; }
     flying = true;
     ground.want(to);
     wake();
@@ -328,13 +334,19 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     scene = null;
     routes.replaceChildren();
     overlay.replaceChildren();
-    if (late) { late = false; last = measure(); resize(); }
+    const now = measure();
+    late = false;
+    if (now.w !== last.w || now.h !== last.h) { last = now; resize(); look(cam); }
     wipe();
   }
-  function wipe() {
-    const { ctx, canvas } = spread;
+  function blank({ ctx, canvas }) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  function wipe() {
+    const { canvas } = spread;
+    blank(spread);
+    blank(tips);
     canvas.style.transform = '';
     canvas.classList.remove('settled');
     spread.cam = null;
@@ -379,26 +391,29 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   };
 
   // Lines growing from each pin along every road at one speed, branching at each junction.
-  // Each frame draws only the newly covered stretch.
+  // Finished roads are drawn once and kept. Those still growing are redrawn whole every frame on a canvas of
+  // their own, because adding a little to a line each frame would leave its edges rough.
   function grow(friends) {
-    const { ctx } = spread, inView = visible(cam);
+    const inView = visible(cam);
     const fronts = friends.map((f) => ({ color: f.color, branches: f.branches.filter(inView), next: 0, live: [] }));
-    let before = 0;
     spread.cam = cam;
-    aim(ctx, cam);
-    ctx.lineWidth = clamp(0.5, 1.1 * cam.k, 3 * cam.k);
-    return (now) => {
+    aim(spread.ctx, cam);
+    spread.ctx.lineWidth = spreadWidth(cam.k);
+    return (now, last) => {
+      blank(tips);
+      aim(tips.ctx, cam);
+      tips.ctx.lineWidth = spreadWidth(cam.k);
       for (const f of fronts) {
         while (f.next < f.branches.length && f.branches[f.next].t <= now) f.live.push(f.branches[f.next++]);
-        ctx.beginPath();
+        for (const { ctx } of [spread, tips]) { ctx.beginPath(); ctx.strokeStyle = f.color; }
         f.live = f.live.filter((b) => {
-          extend(ctx, b.line, Math.max(0, before - b.t), Math.min(b.len, now - b.t));
-          return now - b.t < b.len;
+          const growing = !last && now - b.t < b.len;
+          extend((growing ? tips : spread).ctx, b.line, 0, Math.min(b.len, now - b.t));
+          return growing;
         });
-        ctx.strokeStyle = f.color;
-        ctx.stroke();
+        spread.ctx.stroke();
+        tips.ctx.stroke();
       }
-      before = now;
     };
   }
 
@@ -434,7 +449,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
     fly(fit(focus), true, next(() => {
       const advance = grow(friends);
-      animate(SPREAD, (t) => advance(reach * (t / SPREAD)), next(() => {
+      animate(SPREAD, (t) => advance(reach * (t / SPREAD), t === SPREAD), next(() => {
         scene.settled = true;
         const mid = pin('middle', spot, 0);
         el('circle', { r: 6 }, mid.g);
@@ -627,11 +642,11 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
 
   function resize() {
     const { w, h } = size(), r = ratio = dpr();
-    for (const { canvas } of [live, spread]) {
-      canvas.width = Math.round(w * r);
-      canvas.height = Math.round(h * r);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+    for (const { canvas } of [live, spread, tips]) {
+      canvas.width = Math.ceil(w * r);
+      canvas.height = Math.ceil(h * r);
+      canvas.style.width = `${canvas.width / r}px`; // exactly one canvas pixel per screen pixel
+      canvas.style.height = `${canvas.height / r}px`;
     }
     ground.resize(w, h, r);
     trail.resize(w, h, r);

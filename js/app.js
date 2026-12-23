@@ -26,6 +26,7 @@ let nextId = 1;
 const newFriend = (data = {}) => ({ id: nextId++, name: '', place: null, ...data });
 const shared = fromLink(location.hash);
 let friends = shared ? shared.friends.map(newFriend) : load();
+let opening = !!shared; // until a shared meet-up starts playing
 let visiting = shared && record(); // a shared meet-up as it arrived, until someone edits it
 let armed = null;   // whose location a map tap sets
 let result = null;  // a plan from planner.js, plus { chosen, shown }
@@ -64,8 +65,10 @@ const placed = () => friends.filter((f) => f.place);
 const forMap = () => placed().map((f) => ({ place: f.place, name: nameOf(f), initials: initialsOf(f), color: colorOf(f) }));
 
 const map = createMap($('map-wrap'), {
-  // How much of the map the panel covers.
-  insets: () => (innerWidth > 800 ? { left: $('panel').offsetLeft + $('panel').offsetWidth, bottom: 0 } : { left: 0, bottom: 32 }),
+  // How much of the map the panel covers, and on phones the corner under the zoom buttons.
+  insets: () => (innerWidth > 800 ? { left: $('panel').offsetLeft + $('panel').offsetWidth, bottom: 0 } : {
+    left: 0, bottom: 32 + parseFloat(getComputedStyle($('map-wrap')).paddingBottom), corner: { w: 52, h: 132 },
+  }),
   onPick(place) {
     const f = target();
     if (f && !result) { setPlace(f, place); nameSpot(f); }
@@ -111,7 +114,7 @@ function buildRow(f) {
     friends.splice(i, 1);
     if (!friends.length) friends.push(newFriend());
     changed();
-    rows.get(friends[Math.min(i, friends.length - 1)]).name.focus();
+    rows.get(friends[Math.min(i, friends.length - 1)]).remove.focus();
   });
 
   let options = [], active = -1, timer, request;
@@ -261,6 +264,8 @@ function refresh() {
   $('hint').textContent = busy ? '' : (next ? `Or zoom in and click the map to place ${nameOf(next)}.`
     : ready ? '' : 'Add at least one more pal.') + unpin;
   document.body.classList.toggle('placing', !!next && !result);
+  document.body.classList.toggle('playing', busy || (opening && !failed));
+  document.body.classList.toggle('answered', !!result?.shown);
   drawAnswer();
 }
 
@@ -307,6 +312,7 @@ function find(wanted) {
   const plan = planner(everyone.map((f) => f.place));
   result = { ...plan, chosen: plan.options.find((o) => o.station.name === wanted) ?? plan.options[0], shown: false };
   busy = true;
+  opening = false;
   const mine = ++run;
   refresh();
   play(() => {
@@ -351,7 +357,7 @@ $('add').addEventListener('click', () => {
   const f = newFriend();
   friends.push(f);
   changed();
-  rows.get(f).name.focus();
+  rows.get(f).where.focus({ preventScroll: true });
   rows.get(f).li.scrollIntoView({ block: 'nearest' });
 });
 changed();

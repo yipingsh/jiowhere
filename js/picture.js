@@ -62,14 +62,15 @@ export function createPicture(box, { background, steps, detail }) {
     get busy() { return !!job; },
     resize(width, height, scaling) {
       [w, h] = [width, height];
-      [mx, my] = [Math.round(w * MARGIN), Math.round(h * MARGIN)];
-      const W = w + 2 * mx, H = h + 2 * my;
-      ratio = Math.min(scaling, Math.sqrt(PIXELS / (W * H)));
+      const grow = 1 + 2 * MARGIN;
+      ratio = Math.min(scaling, Math.sqrt(PIXELS / (w * h * grow * grow)));
+      // Margins are whole pixels of the screen, not of the page, or every line would be smeared across two.
+      [mx, my] = [Math.round(w * MARGIN * ratio) / ratio, Math.round(h * MARGIN * ratio) / ratio];
       for (const { canvas } of [front, back]) {
-        canvas.width = Math.round(W * ratio);
-        canvas.height = Math.round(H * ratio);
-        canvas.style.width = `${W}px`;
-        canvas.style.height = `${H}px`;
+        canvas.width = Math.ceil((w + 2 * mx) * ratio);
+        canvas.height = Math.ceil((h + 2 * my) * ratio);
+        canvas.style.width = `${canvas.width / ratio}px`;
+        canvas.style.height = `${canvas.height / ratio}px`;
       }
       front.cam = back.cam = job = null;
     },

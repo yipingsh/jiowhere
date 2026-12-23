@@ -19,8 +19,9 @@ const tileY = (y, z) => {
 
 export function createTiles(onReady) {
   const cache = new Map();
-  // Sharp screens use the HD set, whose tiles carry double-size lettering.
-  const levelFor = (k, ratio) => Math.min(19, Math.max(12, Math.round(Math.log2(EARTH / (METRES * k))) + (ratio >= 1.4 ? 1 : 0)));
+  // Sharp screens use the HD set, whose tiles carry double-size lettering. The sharpest also lean towards the
+  // next level of detail, because the HD set is only drawn for screens of twice the usual sharpness.
+  const levelFor = (k, ratio) => Math.min(19, Math.max(12, Math.round(Math.log2(EARTH / (METRES * k)) + (ratio >= 2.5 ? 0.35 : 0)) + (ratio >= 1.4 ? 1 : 0)));
 
   function load(z, x, y, hd) {
     const id = `${hd}/${z}/${x}/${y}`;

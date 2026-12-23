@@ -126,7 +126,24 @@ h3 { font-size: 0.875rem; font-weight: 600; margin: 22px 0 4px; }
 
 @media (max-width: 800px) {
   main { height: auto; min-height: 100dvh; overflow: visible; display: flex; flex-direction: column; background: #fff; }
-  .map-wrap { position: relative; inset: auto; flex: none; height: 46dvh; }
+  .map-wrap { position: relative; inset: auto; flex: none; height: 46svh; }
+  /* While the paths play, and once they have met, the map is what matters. */
+  /* It keeps one size for both, and the answer slides over its lower part (--cover), so nothing jumps. */
+  .playing, .answered { --tall: calc(100svh - 112px - env(safe-area-inset-bottom)); --cover: calc(var(--tall) - max(46svh, 100svh - 286px)); }
+  .playing .map-wrap, .answered .map-wrap { height: var(--tall); padding-bottom: var(--cover); }
+  .answered .panel { margin-top: calc(-16px - var(--cover)); }
+  .answered .credit { bottom: calc(16px + var(--cover)); }
+  .playing #setup .scroll { display: none; }
+  .playing #setup { justify-content: flex-end; }
+  .answered header { padding-bottom: 12px; border: 0; }
+  .answered .back { position: absolute; top: 9px; right: 16px; margin: 0; }
+  .answered .scroll { padding-top: 0; }
+  #answer [aria-live] { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  #answer .eyebrow, #answer #why { grid-column: 1 / -1; }
+  #answer #station { font-size: 1.75rem; margin: 0; }
+  #answer #why { margin-top: 4px; }
+  /* Phones colour the strip behind the clock to match the sea, so fade into it rather than cutting off. */
+  .map-wrap::before { content: ""; position: absolute; z-index: 2; inset: 0 0 auto; height: 48px; background: linear-gradient(var(--sea), rgb(196 219 228 / 0)); pointer-events: none; }
   .zoom { top: 12px; bottom: auto; right: 12px; }
   .credit { bottom: 16px; border-radius: 6px 0 0 6px; }
   .panel { position: relative; top: 0; left: 0; width: auto; max-height: none; flex: 1; margin-top: -16px; border-radius: 16px 16px 0 0; box-shadow: 0 -4px 16px rgb(23 33 43 / 0.1); }
