@@ -42,11 +42,14 @@ export function fromSearch({ results = [] }) {
     return [{ label, detail, lat, lng }];
   }).slice(0, 5);
 }
-export function fromReverse({ GeocodeInfo: [r] = [] }) {
+export function fromReverse({ GeocodeInfo = [] }) {
+  // Away from any building, OneMap can answer "SINGAPORE - MAIN ISLAND", which says nothing.
+  const named = (r) => has(r.BUILDINGNAME) && !/main island/i.test(r.BUILDINGNAME);
+  const r = GeocodeInfo.find((g) => has(g.ROAD) || named(g));
   if (!r) return null;
   const address = tidy([r.BLOCK, r.ROAD].filter(has).join(' '));
   if (has(r.BLOCK) && address) return { label: address };
-  const rough = address || (has(r.BUILDINGNAME) ? tidy(r.BUILDINGNAME) : '');
+  const rough = address || (named(r) ? tidy(r.BUILDINGNAME) : '');
   return rough ? { label: `Near ${rough}` } : null;
 }
 

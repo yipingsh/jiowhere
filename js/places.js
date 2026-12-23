@@ -71,8 +71,10 @@ export async function addressAt({ lat, lng }) {
   }));
   const exact = found.find((p) => p.housenumber && p.street && p.away < 0.08);
   if (exact) return `${exact.housenumber} ${exact.street}`;
-  const rough = found.find((p) => p.street || p.name);
-  return rough ? `Near ${rough.street || rough.name}` : null;
+  // Constituencies, land parcels, postal codes and the country itself are no help in finding a spot.
+  const vague = (p) => ['boundary', 'landuse'].includes(p.osm_key) || ['country', 'postcode'].includes(p.osm_value);
+  const rough = found.find((p) => p.street || (p.name && !vague(p)));
+  return rough ? `Near ${(rough.street || rough.name).split(',')[0]}` : null;
 }
 
 export const locateMe = () => new Promise((resolve, reject) => {

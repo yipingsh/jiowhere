@@ -47,6 +47,28 @@ test('a pin gets its address, and trouble at OneMap is reported', async () => {
   console.error = log;
 });
 
+test('a pin in the forest is never named after the whole island', async () => {
+  setUp();
+  const island = { BLOCK: 'null', ROAD: 'NIL', BUILDINGNAME: 'SINGAPORE - MAIN ISLAND' };
+  const at = async (...GeocodeInfo) => {
+    globalThis.fetch = async (url) => reply(200, url.includes('getToken') ? { access_token: 't', expiry_timestamp: '9999999999' } : { GeocodeInfo });
+    return (await call({ lat: '1.41', lng: '103.815' })).body;
+  };
+  assert.equal(await at(island), null); // the site then asks Photon
+  assert.deepEqual(await at(island, { ROAD: 'SELETAR EXPRESSWAY' }), { label: 'Near Seletar Expressway' });
+});
+
+test('the backup service skips constituencies and the country', async () => {
+  const { addressAt } = await import('../js/places.js');
+  const spot = (properties) => ({ properties: { countrycode: 'SG', ...properties }, geometry: { coordinates: [103.79, 1.365] } });
+  globalThis.fetch = async (url) => (url.startsWith('/api') ? reply(200, null) : reply(200, { features: [
+    spot({ name: 'Holland-Bukit Timah GRC', osm_key: 'boundary', osm_value: 'political' }),
+    spot({ name: 'Singapore', osm_key: 'place', osm_value: 'country' }),
+    spot({ name: 'Bukit Saleh', osm_key: 'natural', osm_value: 'peak' }),
+  ] }));
+  assert.equal(await addressAt({ lat: 1.365, lng: 103.79 }), 'Near Bukit Saleh');
+});
+
 test('block prefixes are dropped before searching', () => {
   assert.equal(plain('Blk 123 Simei'), '123 Simei');
   assert.equal(plain('block 230A simei street 4'), '230A simei street 4');
