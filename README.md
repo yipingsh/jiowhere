@@ -32,6 +32,7 @@ rail:  [out:json];relation["route"~"^(subway|light_rail)$"](1.22,103.6,1.46,104.
 coast: [out:json];way["natural"="coastline"](1.19,103.6,1.475,104.09);out geom;
 
 east:  [out:json];(way["railway"~"^(subway|construction)$"](1.305,103.935,1.34,103.97);node["railway"="stop"](1.305,103.935,1.34,103.97););out body geom;
+sentosa: [out:json];relation["route"="monorail"](1.24,103.8,1.27,103.84);out body geom;
 lrt:   [out:json];relation["type"="route"]["name"~"LRT"](1.33,103.73,1.43,103.93);out body;>;out body qt;
 
 The rest start with: [out:json][timeout:60];area["ISO3166-1"="SG"][admin_level=2]->.a;
@@ -42,6 +43,6 @@ air:   way(area.a)["aeroway"~"^(runway|taxiway)$"];out body geom qt;
 ```
 
 ```
-node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json air.json
+node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json air.json sentosa.json
 node tools/build-roads.mjs major.json minor.json
 ```
