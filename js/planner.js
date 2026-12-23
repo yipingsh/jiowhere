@@ -1,5 +1,5 @@
 // Works out the whole plan for a group: how everyone spreads, where they meet, and the nearest stations.
-import { STATIONS } from './network.js';
+import { STATIONS } from './data.js';
 import { KM, project } from './geo.js';
 import { branches, decode, distanceTo, meet, route, snap, spreadFrom } from './roads.js';
 

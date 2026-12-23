@@ -1,6 +1,6 @@
 // Turning what someone types into a location: MRT stations from local data, everything else from OneMap
 // (through api/places.js), or from Photon when OneMap is not set up or not responding.
-import { STATIONS } from './network.js';
+import { STATIONS } from './data.js';
 import { BOUNDS, distanceKm, inSingapore } from './geo.js';
 
 export function matchStations(query, limit = 3) {

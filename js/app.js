@@ -1,4 +1,4 @@
-import { LINES } from './network.js';
+import { LINES } from './data.js';
 import { inSingapore } from './geo.js';
 import { createMap } from './map.js';
 import { addressAt, locateMe, matchStations, searchPlaces } from './places.js';

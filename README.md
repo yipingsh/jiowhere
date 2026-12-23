@@ -20,7 +20,7 @@ Roads are treated as two-way. Travel time, traffic and train routes are not cons
 
 ## Data
 
-- **Roads, water, stations, lines, coastline:** OpenStreetMap (ODbL), baked into `js/roads.bin` and `js/data.js`. Unopened stations are left out. Stations with an announced opening day are listed under `SOON` in the build script and appear by themselves on that day (`js/network.js`).
+- **Roads, water, stations, lines, coastline:** OpenStreetMap (ODbL), baked into `js/roads.bin` and `js/data.js`. Unopened stations are left out.
 - **Street detail when zoomed in:** [OneMap](https://www.onemap.gov.sg) tiles, loaded from the Singapore Land Authority only at close zoom. Its credit must stay visible while they show.
 - **Address search:** [OneMap](https://www.onemap.gov.sg/apidocs/), through `api/places.js`. OneMap needs a free account: set `ONEMAP_EMAIL` and `ONEMAP_PASSWORD` as environment variables in Vercel, then redeploy. To use it locally, put the same two in a `.env.local` file, which git ignores. Until then, and whenever OneMap is down, the site uses [Photon](https://photon.komoot.io).
 - Friends are saved only in the browser's local storage.
@@ -31,7 +31,7 @@ To refresh the map, save these [Overpass](https://overpass-turbo.eu) queries as 
 rail:  [out:json];relation["route"~"^(subway|light_rail)$"](1.22,103.6,1.46,104.05);out body;>;out body qt;
 coast: [out:json];way["natural"="coastline"](1.19,103.6,1.475,104.09);out geom;
 
-soon:  [out:json];(way["railway"~"^(subway|construction)$"](1.305,103.935,1.34,103.97);node["railway"="stop"](1.305,103.935,1.34,103.97););out body geom;
+east:  [out:json];(way["railway"~"^(subway|construction)$"](1.305,103.935,1.34,103.97);node["railway"="stop"](1.305,103.935,1.34,103.97););out body geom;
 lrt:   [out:json];relation["type"="route"]["name"~"LRT"](1.33,103.73,1.43,103.93);out body;>;out body qt;
 
 The rest start with: [out:json][timeout:60];area["ISO3166-1"="SG"][admin_level=2]->.a;
@@ -41,6 +41,6 @@ minor: way(area.a)["highway"~"^(residential|unclassified|living_street)$"];out b
 ```
 
 ```
-node tools/build-data.mjs rail.json coast.json water.json lrt.json soon.json
+node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json
 node tools/build-roads.mjs major.json minor.json
 ```

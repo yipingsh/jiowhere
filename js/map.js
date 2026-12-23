@@ -1,8 +1,7 @@
 // The map, from the bottom up: land, water and roads (a Picture, redrawn only once the camera settles);
 // train lines, stations and street tiles (cheap, so redrawn every frame); the coloured spread; and pins
 // and routes in SVG.
-import { LAND, RESERVOIRS, RIVERS, WATER } from './data.js';
-import { LINES, STATIONS } from './network.js';
+import { LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
 import { VIEW, project, unproject } from './geo.js';
 import { createPicture } from './picture.js';
 import { createTiles } from './tiles.js';
