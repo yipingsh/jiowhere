@@ -38,7 +38,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 // Timeline, in ms
 const FLY = 850, SPREAD = 4200, PAUSE = 350, TRACE = 1500, HOP = 550;
 
-export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
+export function createMap(wrap, { onPick, onAdd, onMove, onUnpin, onDetail, insets }) {
   const svg = wrap.querySelector('svg');
   const layer = (canvas) => ({ canvas, ctx: canvas.getContext('2d'), cam: null });
   const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread')), tips = layer(wrap.querySelector('.tips'));
@@ -629,10 +629,20 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   svg.addEventListener('pointerup', release);
   svg.addEventListener('pointercancel', release);
 
+  // A click places whoever has no location yet. With nobody waiting, a double click adds someone new.
+  // Timed here because phones do not reliably send "dblclick".
+  let tapped = null;
   svg.addEventListener('click', (e) => {
-    if (dragged || personAt(local(e)) >= 0) return;
+    const p = local(e), first = tapped;
+    tapped = null;
+    if (dragged) return;
+    if (first && e.timeStamp - first.time < 400 && Math.hypot(p.x - first.x, p.y - first.y) < 24) {
+      if (first.spare) onAdd(placeAt(p));
+      return;
+    }
+    if (personAt(p) >= 0) return;
     if (current && !scene) skip();
-    onPick(placeAt(local(e)));
+    tapped = { ...p, time: e.timeStamp, spare: !onPick(placeAt(p)) };
   });
   svg.addEventListener('contextmenu', (e) => {
     const hit = personAt(local(e));

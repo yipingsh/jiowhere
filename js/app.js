@@ -71,7 +71,19 @@ const map = createMap($('map-wrap'), {
   }),
   onPick(place) {
     const f = target();
-    if (f && !result) { setPlace(f, place); nameSpot(f); }
+    if (!f || result) return false;
+    setPlace(f, place);
+    nameSpot(f);
+    return true;
+  },
+  onAdd(place) {
+    if (result) return;
+    const f = newFriend({ place });
+    friends.push(f);
+    changed(true, place);
+    nameSpot(f);
+    // On phones this would scroll the map out of sight.
+    if (innerWidth > 800) rows.get(f).li.scrollIntoView({ block: 'nearest' });
   },
   onMove(index, place) {
     const f = placed()[index];
@@ -260,9 +272,10 @@ function refresh() {
   find.textContent = busy ? 'Skip animation'
     : failed ? 'Couldn’t load the map. Please refresh'
     : ready && !planner ? 'Loading map…' : 'Find meeting point';
-  const unpin = matchMedia('(hover: hover)').matches && placed().length ? ' Drag a pin to adjust it, or right-click to remove it.' : '';
+  const mouse = matchMedia('(hover: hover)').matches;
+  const unpin = mouse && placed().length ? ' Drag a pin to adjust it, or right-click to remove it.' : '';
   $('hint').textContent = busy ? '' : (next ? `Or zoom in and click the map to place ${nameOf(next)}.`
-    : ready ? '' : 'Add at least one more pal.') + unpin;
+    : `Double-${mouse ? 'click' : 'tap'} the map to add another pal.`) + unpin;
   document.body.classList.toggle('placing', !!next && !result);
   document.body.classList.toggle('playing', busy || (opening && !failed));
   document.body.classList.toggle('answered', !!result?.shown);
