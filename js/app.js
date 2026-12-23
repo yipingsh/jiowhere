@@ -3,6 +3,7 @@ import { inSingapore } from './geo.js';
 import { createMap } from './map.js';
 import { addressAt, locateMe, matchStations, searchPlaces } from './places.js';
 import { loadPlanner } from './planner.js';
+import { fromLink, toLink } from './share.js';
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) => {
@@ -23,7 +24,9 @@ const COLORS = ['#1f62c4', '#b3247a', '#007a72', '#b5481a', '#6a3fc0', '#3d7a1f'
 
 let nextId = 1;
 const newFriend = (data = {}) => ({ id: nextId++, name: '', place: null, ...data });
-let friends = load();
+const shared = fromLink(location.hash);
+let friends = shared ? shared.friends.map(newFriend) : load();
+let visiting = shared && record(); // a shared meet-up as it arrived, until someone edits it
 let armed = null;   // whose location a map tap sets
 let result = null;  // a plan from planner.js, plus { chosen, shown }
 let planner = null; // ready once the road network has loaded
@@ -39,9 +42,16 @@ function load() {
   } catch { /* nothing saved yet, or storage is blocked */ }
   return [newFriend(), newFriend()];
 }
+function record() { return JSON.stringify(friends.map(({ name, place }) => ({ name, place }))); }
 function save() {
+  const now = record();
+  if (visiting) {
+    if (now === visiting) return; // just looking, so leave the reader's own pals alone
+    visiting = null;
+    history.replaceState(null, '', location.pathname);
+  }
   try {
-    localStorage.setItem(STORE, JSON.stringify(friends.map(({ name, place }) => ({ name, place }))));
+    localStorage.setItem(STORE, now);
   } catch { /* the app works without saving */ }
 }
 
@@ -291,11 +301,11 @@ function drawAnswer() {
   }));
 }
 
-function find() {
+function find(wanted) {
   const everyone = placed();
   if (everyone.length < 2 || !planner) return;
   const plan = planner(everyone.map((f) => f.place));
-  result = { ...plan, chosen: plan.options[0], shown: false };
+  result = { ...plan, chosen: plan.options.find((o) => o.station.name === wanted) ?? plan.options[0], shown: false };
   busy = true;
   const mine = ++run;
   refresh();
@@ -318,6 +328,19 @@ function play(done) {
 
 $('find').addEventListener('click', () => (busy ? map.skip() : find()));
 $('replay').addEventListener('click', () => play());
+let shareTimer;
+$('share').addEventListener('click', async () => {
+  const url = toLink(location.origin + location.pathname, friends, result.chosen.station.name);
+  // Phones have a good share sheet. Elsewhere, copying is quicker.
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    try { await navigator.share({ url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(url); } catch { prompt('Copy this link', url); return; }
+  $('share-text').textContent = 'Link copied';
+  clearTimeout(shareTimer);
+  shareTimer = setTimeout(() => { $('share-text').textContent = 'Share'; }, 2000);
+});
+addEventListener('hashchange', () => { if (fromLink(location.hash)) location.reload(); });
 $('zoom-in').addEventListener('click', () => map.zoomBy(0.45));
 $('zoom-out').addEventListener('click', () => map.zoomBy(1 / 0.45));
 $('zoom-fit').addEventListener('click', () => map.resetView());
@@ -336,4 +359,7 @@ changed();
 loadPlanner().then(({ net, plan }) => {
   planner = plan;
   map.setRoads(net);
-}).catch(() => { failed = true; }).finally(refresh);
+}).catch(() => { failed = true; }).finally(() => {
+  refresh();
+  if (visiting && planner) find(shared.station);
+});

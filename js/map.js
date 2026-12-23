@@ -71,7 +71,11 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   let scene = null;
   let manual = false;  // whether the person has zoomed or panned away from the automatic view
 
-  const size = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
+  // The size being drawn for. It stays put while the paths play, since phones change height as the address
+  // bar slides away, and catches up afterwards.
+  const measure = () => ({ w: wrap.clientWidth || 1, h: wrap.clientHeight || 1 });
+  let last = measure(), late = false;
+  const size = () => last;
   // Match the screen's real pixels, within a sane total for very large windows.
   const dpr = () => { const { w, h } = size(); return Math.min(devicePixelRatio || 1, Math.sqrt(9e6 / (w * h))); };
   let ratio = dpr();   // the pixel scaling the canvases are currently sized for
@@ -325,6 +329,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     scene = null;
     routes.replaceChildren();
     overlay.replaceChildren();
+    if (late) { late = false; last = measure(); resize(); }
     wipe();
   }
   function wipe() {
@@ -445,6 +450,7 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
             trail.open(cam);
             wake();
             done?.();
+            if (late) { late = false; last = measure(); refresh(true); }
           })));
         }));
       }));
@@ -650,10 +656,10 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   ground.prime();
   ground.now(cam);
   look(cam);
-  let last = size();
   new ResizeObserver(() => {
-    const now = size();
-    if (now.w === last.w && now.h === last.h) return;
+    const now = measure();
+    if (now.w === last.w && now.h === last.h) { late = false; return; }
+    if (scene && !scene.done) { late = true; return; }
     last = now;
     refresh(true);
   }).observe(wrap);
