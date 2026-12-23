@@ -29,6 +29,7 @@ const ROADS = [
   { color: '#e3e6e5', w: 0.3, min: 0.35, max: 3 },
 ];
 const CLOSEST = 0.008;  // map units per pixel at full zoom, about 0.4 m
+const NAMES = 0.42;     // closer than this, reservoirs are named
 const STREETS = 0.14;   // closer than this, street-level tiles take over
 const HEAD = 23;        // how far a pin's round head sits above its tip, in pixels
 const CELL = 60;        // roads are grouped into squares this size, so only those in view are drawn
@@ -43,9 +44,8 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
   const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread')), tips = layer(wrap.querySelector('.tips'));
   const ground = createPicture(wrap.querySelector('.ground'), { background: SEA, steps: groundSteps, detail: 2600 });
   const trail = createPicture(wrap.querySelector('.trail'), { steps: trailSteps, detail: 1600 });
-  const tiles = createTiles(() => { dirty = true; wake(); });
-
   const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
+  const tiles = createTiles(land, () => { dirty = true; wake(); });
   const rail = Object.values(LINES).map(({ d, color, light }) => ({ path: new Path2D(d), color, light }));
   const stops = STATIONS.map((s) => ({ ...at(s), station: s, big: s.codes.length > 1 }));
   let roads = [];
@@ -238,9 +238,10 @@ export function createMap(wrap, { onPick, onMove, onUnpin, onDetail, insets }) {
     ctx.textAlign = 'center';
     ctx.font = '500 11.5px Figtree, system-ui, sans-serif';
     ctx.fillStyle = '#4c7585';
-    for (const { name, x, y, size: across } of RESERVOIRS) {
-      ctx.globalAlpha = clamp((across / k - 60) / 20);
-      if (!ctx.globalAlpha) continue;
+    // Reservoir names come in all together, and never in the opening view, however large the screen.
+    const named = Math.min(NAMES, fit(HOME).k * 0.7);
+    ctx.globalAlpha = clamp((named - k) / (named * 0.15));
+    for (const { name, x, y } of ctx.globalAlpha ? RESERVOIRS : []) {
       const s = toScreen({ x, y }), words = name.split(' ');
       words.forEach((word, i) => ctx.fillText(word, s.x, s.y + (i - (words.length - 1) / 2 + 0.33) * 13));
     }

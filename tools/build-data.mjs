@@ -231,7 +231,7 @@ function middleOf(ring) {
 }
 const labels = [...reservoirs].map(([name, ring]) => {
   const [x, y] = middleOf(ring);
-  return { name, x: round(x), y: round(y), size: Math.round(Math.sqrt(area(ring))) };
+  return { name, x: round(x), y: round(y) };
 });
 
 writeFileSync(new URL('../js/data.js', import.meta.url),
