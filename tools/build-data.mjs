@@ -1,10 +1,10 @@
-// Turns raw Overpass responses into js/data.js (stations, lines, coast, water).
-// Usage: node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json
+// Turns raw Overpass responses into js/data.js (stations, lines, coast, water, airports).
+// Usage: node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json air.json
 // The queries that produce those files are in the README.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { inSingapore, project } from '../js/geo.js';
 
-const [railPath, coastPath, waterPath, lrtPath, eastPath] = process.argv.slice(2);
+const [railPath, coastPath, waterPath, lrtPath, eastPath, airPath] = process.argv.slice(2);
 const load = (p) => JSON.parse(readFileSync(p, 'utf8')).elements;
 const rail = [...load(railPath), ...load(lrtPath)];
 const nodes = new Map(rail.filter((e) => e.type === 'node').map((e) => [e.id, e]));
@@ -190,8 +190,13 @@ const area = (r) => Math.abs(r.reduce((s, p, i) => {
   const q = r[(i + 1) % r.length];
   return s + p[0] * q[1] - q[0] * p[1];
 }, 0) / 2);
-const land = rings.filter((r) => !gone.includes(r) && area(r) > 6).sort((a, b) => area(b) - area(a))
-  .map((r) => path(simplify(r, 0.3)) + 'Z').join('');
+const kept = rings.filter((r) => !gone.includes(r) && area(r) > 6).sort((a, b) => area(b) - area(a));
+const land = kept.map((r) => path(simplify(r, 0.3)) + 'Z').join('');
+
+// Paved runways and taxiways on the land that is shown.
+const paved = (kind) => load(airPath).filter((e) => e.tags.aeroway === kind && e.tags.surface !== 'grass')
+  .map((e) => e.geometry.map(xy)).filter((line) => kept.some((r) => inside(line[0], r)))
+  .map((line) => path(simplify(line, 0.15))).join('');
 
 // Inland water: polygons (reservoirs, wide rivers) plus centre lines for narrow rivers and canals.
 const inBounds = (g) => g.every((p) => inSingapore({ lat: p.lat, lng: p.lon }));
@@ -241,6 +246,8 @@ writeFileSync(new URL('../js/data.js', import.meta.url),
   `export const LAND = ${JSON.stringify(land)};\n` +
   `export const WATER = ${JSON.stringify(water)};\n` +
   `export const RIVERS = ${JSON.stringify(rivers)};\n` +
+  `export const RUNWAYS = ${JSON.stringify(paved('runway'))};\n` +
+  `export const TAXIWAYS = ${JSON.stringify(paved('taxiway'))};\n` +
   `export const RESERVOIRS = ${JSON.stringify(labels)};\n`);
 console.log('reservoirs:', labels.map((l) => l.name).join(', '));
 console.log(`${outStations.length} stations, ${rings.length} islands, largest areas:`,

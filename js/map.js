@@ -1,7 +1,7 @@
 // The map, from the bottom up: land, water and roads (a Picture, redrawn only once the camera settles);
 // train lines, stations and street tiles (cheap, so redrawn every frame); the coloured spread; and pins
 // and routes in SVG.
-import { LAND, LINES, RESERVOIRS, RIVERS, STATIONS, WATER } from './data.js';
+import { LAND, LINES, RESERVOIRS, RIVERS, RUNWAYS, STATIONS, TAXIWAYS, WATER } from './data.js';
 import { VIEW, project, unproject } from './geo.js';
 import { createPicture } from './picture.js';
 import { createTiles } from './tiles.js';
@@ -20,7 +20,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 const at = (p) => project(p.lat, p.lng);
 
 const HOME = [{ x: 15, y: 25 }, { x: 975, y: 535 }];
-const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4';
+const INK = '#17212b', SEA = '#c4dbe4', GROUND = '#f5f6f4', RUNWAY = '#c9cfd1', TAXIWAY = '#dce0e0';
 // Per road class: colour, and width in map units with a floor and ceiling in screen pixels.
 const ROADS = [
   { color: '#bcc4c6', w: 0.95, min: 1, max: 6 },
@@ -44,7 +44,7 @@ export function createMap(wrap, { onPick, onAdd, onMove, onUnpin, onDetail, inse
   const live = layer(wrap.querySelector('.live')), spread = layer(wrap.querySelector('.spread')), tips = layer(wrap.querySelector('.tips'));
   const ground = createPicture(wrap.querySelector('.ground'), { background: SEA, steps: groundSteps, detail: 2600 });
   const trail = createPicture(wrap.querySelector('.trail'), { steps: trailSteps, detail: 1600 });
-  const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS);
+  const land = new Path2D(LAND), water = new Path2D(WATER), rivers = new Path2D(RIVERS), runways = new Path2D(RUNWAYS), taxiways = new Path2D(TAXIWAYS);
   const tiles = createTiles(land, () => { dirty = true; wake(); });
   const rail = Object.values(LINES).map(({ d, color, light }) => ({ path: new Path2D(d), color, light }));
   const stops = STATIONS.map((s) => ({ ...at(s), station: s, big: s.codes.length > 1 }));
@@ -172,6 +172,15 @@ export function createMap(wrap, { onPick, onAdd, onMove, onUnpin, onDetail, inse
         ctx.fill(water, 'evenodd');
         ctx.lineWidth = clamp(0.4, 0.8 * k, 4 * k);
         ctx.stroke(rivers);
+        ctx.strokeStyle = TAXIWAY;
+        ctx.lineWidth = clamp(0.8 * k, 0.5, 1.6);
+        ctx.stroke(taxiways);
+        // Wider than life when zoomed out, so airports are recognisable. Square ends set them apart from roads.
+        ctx.lineCap = 'butt';
+        ctx.strokeStyle = RUNWAY;
+        ctx.lineWidth = clamp(2.7 * k, 1.2, 5.5);
+        ctx.stroke(runways);
+        ctx.lineCap = 'round';
       },
       ...near(roads, view).map(({ kind, path }) => () => {
         const { color, w, min, max } = ROADS[kind];

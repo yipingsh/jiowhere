@@ -38,9 +38,10 @@ The rest start with: [out:json][timeout:60];area["ISO3166-1"="SG"][admin_level=2
 water: (way(area.a)["natural"="water"];relation(area.a)["natural"="water"];way(area.a)["waterway"~"^(river|canal)$"];);out body geom qt;
 major: way(area.a)["highway"~"^(motorway|trunk|primary|secondary|tertiary)(_link)?$"];out body geom qt;
 minor: way(area.a)["highway"~"^(residential|unclassified|living_street)$"];out body geom qt;
+air:   way(area.a)["aeroway"~"^(runway|taxiway)$"];out body geom qt;
 ```
 
 ```
-node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json
+node tools/build-data.mjs rail.json coast.json water.json lrt.json east.json air.json
 node tools/build-roads.mjs major.json minor.json
 ```
