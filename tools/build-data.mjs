@@ -233,6 +233,7 @@ for (const e of load(waterPath)) {
     if (inBounds(e.geometry) && !onGone(e.geometry.map(xy)) && !/yes|culvert/.test(e.tags.tunnel ?? '')) rivers += path(simplify(e.geometry.map(xy), 0.15));
     continue;
   }
+  if (e.tags.building || e.tags.water === 'wastewater') continue; // covered tanks and sewage works
   const shapes = e.type === 'way' ? stitch([e.geometry], false)
     : stitch(e.members.filter((m) => m.type === 'way' && m.geometry).map((m) => m.geometry), true);
   const big = shapes.filter((r) => area(r) > 1.2 && !onGone(r));
