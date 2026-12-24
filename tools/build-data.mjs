@@ -193,14 +193,31 @@ const beyondChangi = (ring) => ring.every(([x, y]) => x > northEast.x && y < nor
 // Of the southern islands, keep only Sentosa and those beside it.
 const southOfSentosa = project(1.245, 104).y;
 const farSouth = (ring) => mean(ring.map((p) => p[1])) > southOfSentosa;
-const gone = rings.filter((r) => r === tekong || beyondChangi(r) || farSouth(r));
+// Two islets on Malaysia's side of the border, north of Ubin and west of Tuas.
+const malaysian = [[1.4277, 103.9772], [1.3154, 103.61]].map(([lat, lng]) => project(lat, lng));
+const abroad = (ring) => malaysian.some((p) => inside([p.x, p.y], ring));
+// Land still being reclaimed off Changi, which the street map does not show either.
+const unfinished = project(1.3347, 104.0378);
+const gone = rings.filter((r) => r === tekong || beyondChangi(r) || farSouth(r) || abroad(r) || inside([unfinished.x, unfinished.y], r));
 const onGone = (ring) => ring.some((p) => gone.some((r) => inside(p, r)));
 const area = (r) => Math.abs(r.reduce((s, p, i) => {
   const q = r[(i + 1) % r.length];
   return s + p[0] * q[1] - q[0] * p[1];
 }, 0) / 2);
 const kept = rings.filter((r) => !gone.includes(r) && area(r) > 6).sort((a, b) => area(b) - area(a));
-const land = kept.map((r) => path(simplify(r, 0.3)) + 'Z').join('');
+// The sea walls and southern edge of Changi Naval Base, which the coastline leaves out, as the street map
+// draws them. They overlap the land, so they must run the same way round or the overlap would be cut out.
+const NAVAL_BASE = [
+  [[1.33065,104.0322],[1.33065,104.03241],[1.3242,104.0326],[1.3242,104.03231],[1.32493,104.03185],[1.32508,104.03187],[1.32541,104.03231]],
+  [[1.3187,104.02862],[1.3187,104.02904],[1.31602,104.02904],[1.31602,104.0326],[1.3155,104.03248],[1.31552,104.02866]],
+  [[1.31581,104.03225],[1.31581,104.03248],[1.31114,104.0326],[1.31114,104.03231]],
+  [[1.31592,104.02277],[1.31592,104.02302],[1.31147,104.02313],[1.31116,104.02348],[1.31122,104.02726],[1.31086,104.02728],[1.31076,104.02287]],
+  [[1.31602,104.03239],[1.31759,104.03344],[1.31881,104.03413],[1.31889,104.03428],[1.31875,104.03445],[1.31858,104.03438],[1.31743,104.03361],[1.31606,104.03277]],
+];
+const turn = (r) => Math.sign(r.reduce((s, p, i) => s + p[0] * r[(i + 1) % r.length][1] - r[(i + 1) % r.length][0] * p[1], 0));
+const walls = NAVAL_BASE.map((s) => s.map(([lat, lon]) => xy({ lat, lon }))).map((r) => (turn(r) === turn(kept[0]) ? r : r.reverse()));
+const land = kept.map((r) => path(simplify(r, 0.3)) + 'Z').join('')
+  + walls.map((r) => 'M' + r.map((p) => p.map((v) => round(v, 2)).join(' ')).join('L') + 'Z').join('');
 
 // Paved runways and taxiways on the land that is shown.
 const paved = (kind) => load(airPath).filter((e) => e.tags.aeroway === kind && e.tags.surface !== 'grass')

@@ -12,7 +12,7 @@ const FADE = 200;
 const NEW = 5;           // tiles sent to the graphics card per frame, so that a full set does not cause a hitch
 const STRETCH = 2;       // how many levels away a stand-in may be before the plain map looks better
 const SEA = '#d1d1d1', GROUND = '#f2f2f2'; // the colours of the tiles themselves
-const SHORE = 5;         // map units (about 250 m) kept around land, for piers and small differences in coastline
+const SHORE = 4;         // map units (about 200 m) kept around land, for piers and small differences in coastline
 const PAD = 200;         // map units of sea around the mask, wider than the largest tile
 
 const lngOf = (x, z) => (x / 2 ** z) * 360 - 180;
@@ -29,6 +29,10 @@ export function createTiles(land, onReady) {
   const cache = new Map();
   let shown = null, before = null, turned = 0; // the level on show, the one it replaced, and when
   let veil = 0, last = 0;                      // how far tiles as a whole are faded in, and when they were last drawn
+
+  // While tiles are see-through they are put together here first. Fading them one by one would let what the
+  // mask hides show through.
+  const sheet = document.createElement('canvas'), sheetCtx = sheet.getContext('2d');
 
   // Sea everywhere, with a hole where the land is. Coarse is fine: its edges fall on sea of the same colour.
   const mask = Object.assign(document.createElement('canvas'), { width: VIEW.w + 2 * PAD, height: VIEW.h + 2 * PAD });
@@ -134,7 +138,7 @@ export function createTiles(land, onReady) {
       const z = levelFor(k, ratio), hd = ratio >= 1.4, f = ratio / k;
       const { width, height } = ctx.canvas, dt = Math.min(50, now - last);
       last = now;
-      const put = (t) => ctx.drawImage(t.img, (t.x0 - view.x0) * f, (t.y0 - view.y0) * f, (t.x1 - t.x0) * f + 0.6, (t.y1 - t.y0) * f + 0.6); // a sliver of overlap hides the seams
+      const put = (t, c) => c.drawImage(t.img, (t.x0 - view.x0) * f, (t.y0 - view.y0) * f, (t.x1 - t.x0) * f + 0.6, (t.y1 - t.y0) * f + 0.6); // a sliver of overlap hides the seams
       const inView = [];
       let fresh = 0, busy = false;
       for (const t of cache.values()) {
@@ -143,7 +147,7 @@ export function createTiles(land, onReady) {
           busy = true;
           if (fresh++ >= NEW) continue;
           ctx.globalAlpha = 0.004; // too faint to see, but it gets the picture onto the graphics card
-          put(t);
+          put(t, ctx);
           t.warm = true;
         }
         inView.push(t);
@@ -162,28 +166,34 @@ export function createTiles(land, onReady) {
       if (!veil) { shown = before = null; return busy; }
 
       const a = alpha * veil;
-      ctx.globalAlpha = a;
-      ctx.fillStyle = SEA;
-      ctx.fillRect(0, 0, width, height);
-      ctx.setTransform(f, 0, 0, f, -view.x0 * f, -view.y0 * f);
-      ctx.fillStyle = GROUND;
-      ctx.fill(land);
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const c = a < 1 ? sheetCtx : ctx;
+      if (a < 1 && (sheet.width !== width || sheet.height !== height)) Object.assign(sheet, { width, height });
+      c.globalAlpha = 1;
+      c.fillStyle = SEA;
+      c.fillRect(0, 0, width, height);
+      c.setTransform(f, 0, 0, f, -view.x0 * f, -view.y0 * f);
+      c.fillStyle = GROUND;
+      c.fill(land);
+      c.setTransform(1, 0, 0, 1, 0, 0);
       if (now - turned < FADE) {
         busy = true;
-        for (const t of inView) if (t.z === before) put(t);
+        for (const t of inView) if (t.z === before) put(t, c);
       }
       for (const t of inView) {
         if (t.z !== shown) continue;
         t.born ||= now;
         const age = Math.min(1, (now - t.born) / FADE);
         if (age < 1) busy = true;
-        ctx.globalAlpha = a * age;
-        put(t);
+        c.globalAlpha = age;
+        put(t, c);
       }
-      ctx.globalAlpha = a;
-      ctx.drawImage(mask, view.x0 + PAD, view.y0 + PAD, view.x1 - view.x0, view.y1 - view.y0, 0, 0, width, height);
-      ctx.globalAlpha = 1;
+      c.globalAlpha = 1;
+      c.drawImage(mask, view.x0 + PAD, view.y0 + PAD, view.x1 - view.x0, view.y1 - view.y0, 0, 0, width, height);
+      if (a < 1) {
+        ctx.globalAlpha = a;
+        ctx.drawImage(sheet, 0, 0);
+        ctx.globalAlpha = 1;
+      }
       return busy || (next !== null && next !== shown);
     },
   };
