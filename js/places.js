@@ -36,7 +36,14 @@ async function askOneMap(params, signal) {
   }
 }
 
-export async function searchPlaces(query, signal) {
+// The postcode in "S(098585)", "098 585" or "1 Harbourfront Walk, Singapore 098585". Searching those as typed finds nothing.
+export function postcodeIn(text) {
+  const spaced = text.match(/^\s*(?:s|sg|singapore)?[\s(]*(\d{3})\s+(\d{3})[\s)]*$/i);
+  return spaced ? spaced[1] + spaced[2] : text.match(/(?:^|\D)(\d{6})(?!\d)/)?.[1];
+}
+
+export async function searchPlaces(text, signal) {
+  const query = postcodeIn(text) ?? text;
   const official = await askOneMap({ q: query }, signal);
   if (official?.length) return official.filter(inSingapore);
   const params = new URLSearchParams({

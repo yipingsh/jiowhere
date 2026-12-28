@@ -1,7 +1,7 @@
 import { LINES } from './data.js';
 import { inSingapore } from './geo.js';
 import { createMap } from './map.js';
-import { addressAt, locateMe, matchStations, searchPlaces } from './places.js';
+import { addressAt, locateMe, matchStations, postcodeIn, searchPlaces } from './places.js';
 import { loadPlanner } from './planner.js';
 import { fromLink, toLink } from './share.js';
 
@@ -103,6 +103,7 @@ const target = () => (armed && friends.includes(armed) && !armed.place ? armed :
 /* ---------- friend rows ---------- */
 
 const rows = new Map();
+const PICK = 'Pick a match from the list to set this.';
 
 function buildRow(f) {
   const token = make('span', { className: 'token', ariaHidden: 'true' });
@@ -131,7 +132,7 @@ function buildRow(f) {
     else rows.get(friends[Math.min(i, friends.length - 1)]).remove.focus();
   });
 
-  let options = [], active = -1, timer, request;
+  let options = [], active = -1, away = false, timer, request;
   const close = () => { list.hidden = true; active = -1; where.setAttribute('aria-expanded', 'false'); where.removeAttribute('aria-activedescendant'); };
   const highlight = (i) => {
     active = i;
@@ -180,11 +181,16 @@ function buildRow(f) {
   };
   const HERE = { label: 'Use my current location', locate: true };
 
-  where.addEventListener('focus', () => { armed = f; refresh(); if (!where.value) show([HERE]); });
-  where.addEventListener('input', () => {
+  // Everything at a postcode is the same address, so there is nothing to pick between.
+  const takePostcode = () => {
+    const code = postcodeIn(where.value), o = code && options.find((p) => p.detail?.endsWith(code));
+    if (!o || f.place || !friends.includes(f)) return false;
+    choose({ ...o, label: o.detail.match(/^\d\S* [^,]+/)?.[0] ?? o.label }); // the address, not one of its shops
+    return true;
+  };
+  const look = () => {
     cancel();
     say('');
-    if (f.place) { f.place = null; changed(false); } else refresh();
     const q = where.value.trim();
     if (!q) return show([HERE]);
     const local = matchStations(q).map((s) => ({ label: s.name, codes: s.codes, lat: s.lat, lng: s.lng }));
@@ -200,10 +206,16 @@ function buildRow(f) {
         show([...local, ...found.filter((p) => !local.some((s) => s.label === p.label))]);
         if (keep > 0) highlight(keep);
         if (!options.length) say('No match in Singapore. Try a street name or postal code.');
+        else if (document.activeElement !== where && !takePostcode()) say(PICK);
       } catch (e) {
         if (!signal.aborted) say('Address search isn’t responding. Station names and the map still work.');
       }
     }, 300);
+  };
+  where.addEventListener('focus', () => { away = false; armed = f; refresh(); if (!f.place) look(); });
+  where.addEventListener('input', () => {
+    if (f.place) { f.place = null; changed(false); } else refresh();
+    look();
   });
   where.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') return close();
@@ -213,13 +225,19 @@ function buildRow(f) {
     else if (e.key === 'ArrowUp') { e.preventDefault(); highlight((active - 1 + n) % n); }
     else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(options[active]); }
   });
-  where.addEventListener('blur', () => {
-    cancel();
-    close();
-    if (where.value.trim() && !f.place && !note.textContent) say('Pick a match from the list to set this.');
+  // Closing a phone's keyboard also leaves the box, so the list stays until something else is tapped.
+  const leave = (e) => {
+    away = where !== e.target && !list.contains(e.target);
+    if (away && document.activeElement !== where) { close(); if (!postcodeIn(where.value)) cancel(); }
+  };
+  where.addEventListener('blur', (e) => {
+    const q = where.value.trim();
+    if (takePostcode() || (postcodeIn(q) && !options.length)) return; // or as soon as the search is back
+    if (away || e.relatedTarget || !q || f.place) { cancel(); close(); }
+    if (q && !f.place && !note.textContent) say(PICK);
   });
 
-  return { li, token, name, where, note, remove, say, dock };
+  return { li, token, name, where, note, remove, say, dock, leave };
 }
 
 // Say which address a hand-placed pin landed on, so it can be checked at a glance.
@@ -238,7 +256,7 @@ function setPlace(f, place) {
   const row = rows.get(f);
   row.where.value = place.label;
   row.say('');
-  armed = null;
+  if (armed === f) armed = null;
   changed(false, place);
 }
 
@@ -370,6 +388,7 @@ $('zoom-fit').addEventListener('click', () => map.resetView());
 $('edit').addEventListener('click', () => changed(false));
 document.addEventListener('scroll', () => rows.forEach((r) => r.dock()), { capture: true, passive: true });
 addEventListener('resize', () => rows.forEach((r) => r.dock()));
+document.addEventListener('pointerdown', (e) => rows.forEach((r) => r.leave(e)), { capture: true });
 $('add').addEventListener('click', () => {
   const f = newFriend();
   friends.push(f);
