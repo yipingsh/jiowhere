@@ -205,7 +205,7 @@ function buildRow(f) {
         const keep = active;
         show([...local, ...found.filter((p) => !local.some((s) => s.label === p.label))]);
         if (keep > 0) highlight(keep);
-        if (!options.length) say('No match in Singapore. Try a street name or postal code.');
+        if (!options.length) say(postcodeIn(q) ? 'No match for this postal code.' : 'No match for this address.');
         else if (document.activeElement !== where && !takePostcode()) say(PICK);
       } catch (e) {
         if (!signal.aborted) say('Address search isn’t responding. Station names and the map still work.');

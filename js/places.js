@@ -43,9 +43,19 @@ export function postcodeIn(text) {
 }
 
 export async function searchPlaces(text, signal) {
-  const query = postcodeIn(text) ?? text;
+  const postcode = postcodeIn(text), query = postcode ?? text;
   const official = await askOneMap({ q: query }, signal);
-  if (official?.length) return official.filter(inSingapore);
+  // OneMap lists every postcode, so one it does not know is a typo.
+  if (official?.length || (official && postcode)) return official.filter(inSingapore);
+  try {
+    return await askPhoton(query, signal);
+  } catch (e) {
+    if (official && !signal?.aborted) return []; // OneMap did answer, it just had no match
+    throw e;
+  }
+}
+
+async function askPhoton(query, signal) {
   const params = new URLSearchParams({
     q: query, limit: '8', lang: 'en',
     bbox: [BOUNDS.west, BOUNDS.south, BOUNDS.east, BOUNDS.north].join(),
